@@ -1,133 +1,348 @@
-// 本地 Worker 冒烟测试：把所有 action、图片上传、AI 未配置提示走一遍。
 const base = process.argv[2] ?? "http://127.0.0.1:8787";
 let failed = 0;
-
-async function action(name, args = {}) {
-  const res = await fetch(`${base}/actions`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ action: name, args }),
-  });
-  const data = await res.json();
-  return { status: res.status, data };
-}
 
 function check(label, cond, extra) {
   if (cond) console.log(`✓ ${label}`);
   else {
     failed += 1;
-    console.log(`✗ ${label}`, extra ?? "");
+    console.log(`✗ ${label}`, extra !== undefined ? JSON.stringify(extra).slice(0, 400) : "");
   }
 }
 
-const before = await action("getState");
-check("getState 返回 dishes/orders", Array.isArray(before.data.dishes) && Array.isArray(before.data.orders), before);
+class Client {
+  cookie = "";
+  async fetch(path, init = {}) {
+    const headers = { ...(init.headers ?? {}) };
+    if (this.cookie) headers.cookie = this.cookie;
+    const res = await fetch(`${base}${path}`, { ...init, headers });
+    const sc = res.headers.get("set-cookie");
+    if (sc) {
+      const m = sc.match(/eat_session=([^;]*)/);
+      if (m) this.cookie = m[1] ? `eat_session=${m[1]}` : "";
+    }
+    return res;
+  }
+  async action(name, args = {}) {
+    const res = await this.fetch("/actions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: name, args }),
+    });
+    return { status: res.status, data: await res.json().catch(() => null) };
+  }
+  async post(path, body) {
+    const res = await this.fetch(path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, data: await res.json().catch(() => null) };
+  }
+  async me() {
+    const res = await this.fetch("/api/me");
+    return { status: res.status, data: await res.json().catch(() => null) };
+  }
+}
 
-const added = await action("addDish", {
-  name: "测试番茄牛腩",
+const stamp = Date.now().toString(36).slice(-5);
+const anon = new Client();
+
+const anonState = await anon.action("getState");
+check("未登录 getState 返回 401", anonState.status === 401, anonState);
+
+const anonMe = await anon.me();
+check("未登录 /api/me 返回 401 并带 needsSetup", anonMe.status === 401 && typeof anonMe.data?.needsSetup === "boolean", anonMe);
+
+const owner = new Client();
+const isFirstRun = Boolean(anonMe.data?.needsSetup);
+let ownerName;
+if (isFirstRun) {
+  ownerName = `站长${stamp}`;
+  const reg = await owner.post("/api/register", {
+    username: ownerName,
+    password: "secret123",
+    name: "佳哥",
+    familyName: "测试之家",
+  });
+  check("首个注册成为站长", reg.status === 200, reg);
+} else {
+  ownerName = `站长${stamp}`;
+  const reg = await owner.post("/api/register", {
+    username: ownerName,
+    password: "secret123",
+    name: "佳哥",
+    familyMode: "create",
+    familyName: `测试之家${stamp}`,
+  });
+  check("注册并创建家庭", reg.status === 200, reg);
+}
+
+const ownerMe = await owner.me();
+check("站长 /api/me 有家庭", ownerMe.status === 200 && ownerMe.data?.family?.id > 0, ownerMe);
+check("站长是家庭主", ownerMe.data?.user?.isOwner === true, ownerMe.data?.user);
+if (isFirstRun) {
+  check("首个注册的账号 isSiteOwner 为 true", ownerMe.data?.user?.isSiteOwner === true, ownerMe.data?.user);
+} else {
+  check("已有站点时后注册的家庭主不是站长", ownerMe.data?.user?.isSiteOwner === false, ownerMe.data?.user);
+}
+const inviteCode = ownerMe.data?.family?.inviteCode;
+check("有 6 位家庭码", typeof inviteCode === "string" && inviteCode.length >= 6, inviteCode);
+const ownerId = ownerMe.data?.user?.id;
+const ownerFamilyId = ownerMe.data?.family?.id;
+
+const badLogin = await new Client().post("/api/login", { username: ownerName, password: "wrongpass" });
+check("错误密码 401", badLogin.status === 401, badLogin);
+
+const relogin = new Client();
+const loginOk = await relogin.post("/api/login", { username: ownerName.toUpperCase(), password: "secret123" });
+check("用户名不区分大小写登录成功", loginOk.status === 200, loginOk);
+
+const before = await owner.action("getState");
+check("getState 返回 dishes/orders/members", Array.isArray(before.data?.dishes) && Array.isArray(before.data?.orders) && Array.isArray(before.data?.members), before.data && Object.keys(before.data));
+check("老数据被首个家庭接管（family 一致）", before.data?.family?.id === ownerFamilyId, before.data?.family);
+
+const added = await owner.action("addDish", {
+  name: `测试番茄牛腩${stamp}`,
   category: "荤菜",
   ingredients: "牛腩、番茄、洋葱",
   steps: "牛腩焯水。\n番茄炒出汁。\n小火炖40分钟。",
   minutes: 50,
   spice: 0,
-  owner: "佳哥",
+  ownerId,
 });
-check("addDish 返回 id", added.data.id > 0, added);
+check("addDish 返回 id", added.data?.id > 0, added);
 
-const withDish = await action("getState");
-check("getState 能看到新菜", withDish.data.dishes.some((d) => d.id === added.data.id), withDish.data.dishes.at(-1));
+const unowned = await owner.action("addDish", {
+  name: `测试未署名${stamp}`,
+  category: "素菜",
+  ingredients: "白菜",
+  steps: "炒。",
+  minutes: 5,
+  spice: 0,
+  ownerId: null,
+});
+check("addDish 未署名", unowned.data?.id > 0, unowned);
 
-const ordered = await action("placeOrder", {
+const withDish = await owner.action("getState");
+const dishRow = withDish.data?.dishes?.find((d) => d.id === added.data?.id);
+check("getState 能看到新菜且归属站长", Boolean(dishRow) && dishRow.ownerId === ownerId && dishRow.owner === "佳哥", dishRow);
+const unownedRow = withDish.data?.dishes?.find((d) => d.id === unowned.data?.id);
+check("未署名菜 owner 为空、ownerId 为 null", Boolean(unownedRow) && unownedRow.owner === "" && unownedRow.ownerId === null, unownedRow);
+
+const ordered = await owner.action("placeOrder", {
   mealDate: new Date().toISOString().slice(0, 10),
   meal: "晚餐",
-  orderedBy: "卷哥",
+  orderedBy: "随便",
   note: "少放盐",
   items: [
-    { dishId: added.data.id, dishName: "测试番茄牛腩", qty: 2, note: "多汤", newDish: null },
+    { dishId: added.data?.id, dishName: `测试番茄牛腩${stamp}`, qty: 2, note: "多汤", newDish: null },
     {
       dishId: null,
-      dishName: "测试蛋炒饭",
+      dishName: `测试蛋炒饭${stamp}`,
       qty: 1,
       note: "",
       newDish: {
-        name: "测试蛋炒饭",
+        name: `测试蛋炒饭${stamp}`,
         category: "主食",
         ingredients: "米饭、鸡蛋",
         steps: "炒。",
         minutes: 10,
         spice: 0,
-        owner: "",
       },
     },
+    { dishId: 999999, dishName: "不存在的菜", qty: 1, note: "", newDish: null },
   ],
 });
-check("placeOrder 返回 id", ordered.data.id > 0, ordered);
+check("placeOrder 返回 id", ordered.data?.id > 0, ordered);
 
-const afterOrder = await action("getState");
-const order = afterOrder.data.orders.find((o) => o.id === ordered.data.id);
-check("点单已入库", Boolean(order), afterOrder.data.orders[0]);
-check("点单项 2 道", order?.items.length === 2, order?.items);
-check("推荐菜自动进菜谱", afterOrder.data.dishes.some((d) => d.name === "测试蛋炒饭"), afterOrder.data.dishes.map((d) => d.name));
+const afterOrder = await owner.action("getState");
+const order = afterOrder.data?.orders?.find((o) => o.id === ordered.data?.id);
+check("点单已入库且署名当前账号", Boolean(order) && order.orderedBy === "佳哥", order);
+check("点单项 2 道（外家庭/不存在的 dishId 不匹配）", order?.items?.length === 3 && order.items[0].dishId === added.data?.id, order?.items);
+check("推荐菜自动进菜谱", afterOrder.data?.dishes?.some((d) => d.name === `测试蛋炒饭${stamp}`), null);
 const itemId = order?.items?.[0]?.id;
 
-const started = await action("setOrderStatus", { id: ordered.data.id, status: "做着呢" });
-check("setOrderStatus", started.data.ok === true, started);
-const done = await action("toggleItemDone", { itemId, done: true });
-check("toggleItemDone", done.data.ok === true, done);
-const ing = await action("toggleIngredient", { orderId: ordered.data.id, ingredient: "牛腩", checked: true });
-check("toggleIngredient", ing.data.ok === true, ing);
-const rated = await action("rateOrder", { id: ordered.data.id, rating: 5 });
-check("rateOrder", rated.data.ok === true, rated);
-const fav = await action("toggleFavorite", { id: added.data.id, favorite: true });
-check("toggleFavorite", fav.data.ok === true, fav);
+const started = await owner.action("setOrderStatus", { id: ordered.data?.id, status: "做着呢" });
+check("setOrderStatus", started.data?.ok === true, started);
+const done = await owner.action("toggleItemDone", { itemId, done: true });
+check("toggleItemDone", done.data?.ok === true, done);
+const ing = await owner.action("toggleIngredient", { orderId: ordered.data?.id, ingredient: "牛腩", checked: true });
+check("toggleIngredient", ing.data?.ok === true, ing);
+const rated = await owner.action("rateOrder", { id: ordered.data?.id, rating: 5 });
+check("rateOrder", rated.data?.ok === true, rated);
+const fav = await owner.action("toggleFavorite", { id: added.data?.id, favorite: true });
+check("toggleFavorite", fav.data?.ok === true, fav);
 
-const updated = await action("updateDish", {
-  id: added.data.id,
-  name: "测试番茄牛腩",
+const updated = await owner.action("updateDish", {
+  id: added.data?.id,
+  name: `测试番茄牛腩${stamp}`,
   category: "荤菜",
   ingredients: "牛腩、番茄、洋葱、土豆",
-  steps: "牛腩焯水。\n番茄炒出汁。\n加土豆炖40分钟。",
+  steps: "牛腩焯水。\n加土豆炖40分钟。",
   minutes: 55,
   spice: 1,
-  owner: "佳哥",
+  ownerId: null,
+  owner: "",
 });
-check("updateDish", updated.data.ok === true, updated);
+check("updateDish 改为未署名", updated.data?.ok === true, updated);
 
-const renamed = await action("renameOwner", { from: "佳哥", to: "测试改名" });
-check("renameOwner", renamed.data.ok === true, renamed);
+const updatedBack = await owner.action("updateDish", {
+  id: added.data?.id,
+  name: `测试番茄牛腩${stamp}`,
+  category: "荤菜",
+  ingredients: "牛腩、番茄、洋葱、土豆",
+  steps: "牛腩焯水。\n加土豆炖40分钟。",
+  minutes: 55,
+  spice: 1,
+  ownerId,
+});
+check("updateDish 改回站长", updatedBack.data?.ok === true, updatedBack);
 
-// 上传图片
-const buf = await (await import("node:fs/promises")).readFile("client/public/dishes/dish-02.jpg");
-const form = new FormData();
-form.append("file", new Blob([buf], { type: "image/jpeg" }), "dish.jpg");
-const upRes = await fetch(`${base}/api/upload`, { method: "POST", body: form });
-const up = await upRes.json();
-check("upload 返回 url", typeof up.url === "string" && up.url.startsWith("/api/img/"), up);
-if (typeof up.url === "string") {
-  const imgRes = await fetch(`${base}${up.url}`);
-  check("图片能取回", imgRes.ok && imgRes.headers.get("content-type")?.startsWith("image/"), {
-    status: imgRes.status,
-    type: imgRes.headers.get("content-type"),
-  });
-}
+const member = new Client();
+const memberName = `卷哥${stamp}`;
+const reg2 = await member.post("/api/register", {
+  username: memberName,
+  password: "secret456",
+  name: "卷哥",
+  familyMode: "join",
+  inviteCode,
+});
+check("第二个账号凭家庭码加入", reg2.status === 200, reg2);
+const memberMe = await member.me();
+check("成员不是站长、是同一家庭", memberMe.data?.user?.isSiteOwner === false && memberMe.data?.family?.id === ownerFamilyId && memberMe.data?.user?.isOwner === false, memberMe.data);
+const memberId = memberMe.data?.user?.id;
+check("家庭成员 2 人", memberMe.data?.members?.length === 2, memberMe.data?.members);
 
-// AI 未配置
-const aiRes = await fetch(`${base}/api/ai-recipe`, {
+const memberState = await member.action("getState");
+check("成员看到同一份菜谱", memberState.data?.dishes?.some((d) => d.id === added.data?.id), null);
+
+const badCode = await new Client().post("/api/register", {
+  username: ` outsider${stamp}`.trim(),
+  password: "secret789",
+  name: "外人",
+  familyMode: "join",
+  inviteCode: "ZZZZZZ",
+});
+check("错误家庭码注册失败", badCode.status === 400, badCode);
+
+const other = new Client();
+const otherReg = await other.post("/api/register", {
+  username: `其他家${stamp}`,
+  password: "secret789",
+  name: "别人",
+  familyMode: "create",
+  familyName: "别人家",
+});
+check("创建新家庭", otherReg.status === 200, otherReg);
+const otherState = await other.action("getState");
+check("别的家庭看不到我们的菜谱和点单", Array.isArray(otherState.data?.dishes) && !otherState.data.dishes.some((d) => d.id === added.data?.id) && !otherState.data.orders.some((o) => o.id === ordered.data?.id), otherState.data && { d: otherState.data.dishes.length, o: otherState.data.orders.length });
+const crossOrder = await other.action("setOrderStatus", { id: ordered.data?.id, status: "开餐" });
+check("别的家庭改不了我们的订单", crossOrder.status !== 200 || crossOrder.data?.ok !== true, crossOrder);
+const crossDish = await other.action("deleteDish", { id: added.data?.id });
+check("别的家庭删不掉我们的菜", crossDish.status === 200);
+const stillThere = await owner.action("getState");
+check("我们的菜还在", stillThere.data?.dishes?.some((d) => d.id === added.data?.id), null);
+
+const memberAi = await member.fetch("/api/ai-recipe", {
   method: "POST",
   headers: { "content-type": "application/json" },
   body: JSON.stringify({ messages: [{ role: "user", content: "来个下饭的" }] }),
 });
-const ai = await aiRes.json().catch(() => null);
-check("AI 未配密钥时 503 并说明", aiRes.status === 503 && String(ai?.error).includes("DEEPSEEK_API_KEY"), {
-  status: aiRes.status,
-  ai,
-});
+const memberAiData = await memberAi.json().catch(() => null);
+check("普通成员没填 key 时 AI 403 need_ai_key", memberAi.status === 403 && memberAiData?.code === "need_ai_key", { status: memberAi.status, data: memberAiData });
 
-// 清理
-const delOrder = await action("deleteOrder", { id: ordered.data.id });
-check("deleteOrder", delOrder.data.ok === true, delOrder);
-const delDish = await action("deleteDish", { id: added.data.id });
-check("deleteDish", delDish.data.ok === true, delDish);
+const setKey = await member.action("setAiKey", { key: "sk-test-1234567890abcd" });
+check("成员保存自己的 Key", setKey.data?.ok === true && setKey.data?.hasAiKey === true && setKey.data?.aiKeyHint === "…abcd", setKey);
+const memberMe2 = await member.me();
+check("/api/me 返回 hasAiKey 与尾号", memberMe2.data?.user?.hasAiKey === true && memberMe2.data?.user?.aiKeyHint === "…abcd", memberMe2.data?.user);
+
+const badKey = await member.action("setAiKey", { key: "short" });
+check("太短的 Key 400", badKey.status === 400, badKey);
+
+if (ownerMe.data?.user?.isSiteOwner) {
+  const ownerAi = await owner.fetch("/api/ai-recipe", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ messages: [{ role: "user", content: "来个下饭的" }] }),
+  });
+  const ownerAiData = await ownerAi.json().catch(() => null);
+  const hasDeployedKey = ownerAi.status === 200;
+  check("站长 AI 走部署密钥（本地没配则 503 提示 DEEPSEEK）", hasDeployedKey || (ownerAi.status === 503 && String(ownerAiData?.error).includes("DEEPSEEK")), { status: ownerAi.status, data: ownerAiData });
+  if (hasDeployedKey) {
+    await ownerAi.body?.cancel();
+  }
+}
+
+const buf = await (await import("node:fs/promises")).readFile("client/public/dishes/dish-02.jpg");
+const form = new FormData();
+form.append("file", new Blob([buf], { type: "image/jpeg" }), "dish.jpg");
+const upRes = await owner.fetch("/api/upload", { method: "POST", body: form });
+const up = await upRes.json();
+check("upload 返回 url", typeof up.url === "string" && up.url.startsWith("/api/img/"), up);
+if (typeof up.url === "string") {
+  const imgRes = await owner.fetch(up.url);
+  check("本家庭能取回图片", imgRes.ok && imgRes.headers.get("content-type")?.startsWith("image/"), { status: imgRes.status });
+  const crossImg = await other.fetch(up.url);
+  check("别的家庭取不到图片", crossImg.status === 404, { status: crossImg.status });
+  const anonImg = await anon.fetch(up.url);
+  check("未登录取不到图片", anonImg.status === 401, { status: anonImg.status });
+}
+
+const rename = await owner.action("updateMe", { name: "佳哥2" });
+check("updateMe 改名", rename.data?.ok === true, rename);
+const afterRename = await owner.action("getState");
+const renamedDish = afterRename.data?.dishes?.find((d) => d.id === added.data?.id);
+const renamedOrder = afterRename.data?.orders?.find((o) => o.id === ordered.data?.id);
+const renamedMember = afterRename.data?.members?.find((m) => m.id === ownerId);
+check("改名后菜谱署名跟着变", renamedDish?.owner === "佳哥2", renamedDish);
+check("改名后点单署名跟着变", renamedOrder?.orderedBy === "佳哥2", renamedOrder);
+check("改名后成员列表跟着变", renamedMember?.name === "佳哥2", renamedMember);
+
+const memberCannotRemove = await member.action("removeMember", { memberId: ownerId });
+check("非家庭主不能移出成员", memberCannotRemove.status === 403, memberCannotRemove);
+
+const regen = await owner.action("regenerateInvite");
+check("家庭主换家庭码", regen.data?.ok === true && typeof regen.data?.inviteCode === "string" && regen.data.inviteCode !== inviteCode, regen);
+const oldCodeNowBad = await new Client().post("/api/register", {
+  username: `后来者${stamp}`,
+  password: "secret000",
+  name: "后来者",
+  familyMode: "join",
+  inviteCode,
+});
+check("旧家庭码失效", oldCodeNowBad.status === 400, oldCodeNowBad);
+
+const removed = await owner.action("removeMember", { memberId });
+check("家庭主移出成员", removed.data?.ok === true, removed);
+const removedMe = await member.me();
+check("被移出成员的会话失效", removedMe.status === 401, removedMe);
+
+const removedLogin = new Client();
+const relog = await removedLogin.post("/api/login", { username: memberName, password: "secret456" });
+check("被移出成员还能登录", relog.status === 200, relog);
+const removedMe2 = await removedLogin.me();
+check("被移出成员 family 为空", removedMe2.data?.family === null, removedMe2.data);
+const removedState = await removedLogin.action("getState");
+check("无家庭也能 getState（空数据）", removedState.status === 200 && removedState.data?.dishes?.length === 0, removedState);
+const blocked = await removedLogin.action("addDish", { name: "偷加", category: "荤菜", minutes: 5, spice: 0 });
+check("无家庭不能加菜", blocked.status === 400, blocked);
+const rejoin = await removedLogin.action("joinFamily", { code: regen.data?.inviteCode });
+check("新码重新加入家庭", rejoin.data?.ok === true, rejoin);
+
+const logout = await other.fetch("/api/logout", { method: "POST" });
+check("登出成功", logout.status === 200 && other.cookie === "", { cookie: other.cookie });
+const afterLogout = await other.action("getState");
+check("登出后接口 401", afterLogout.status === 401, afterLogout);
+
+const feedback = await owner.post("/api/feedback", { title: "", body: "" });
+check("许愿空内容 400", feedback.status === 400, feedback);
+
+const cleanup = await owner.action("deleteOrder", { id: ordered.data?.id });
+check("deleteOrder", cleanup.data?.ok === true, cleanup);
+const cleanup2 = await owner.action("deleteDish", { id: added.data?.id });
+check("deleteDish", cleanup2.data?.ok === true, cleanup2);
+const cleanup3 = await owner.action("deleteDish", { id: unowned.data?.id });
+check("deleteDish 未署名菜", cleanup3.data?.ok === true, cleanup3);
 
 console.log(failed === 0 ? "\n全部通过" : `\n${failed} 项失败`);
 process.exit(failed === 0 ? 0 : 1);

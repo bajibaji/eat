@@ -1,9 +1,3 @@
-/*
- * 首页 3D 小碗 —— three 本体手写场景。
- * 用户清单里的 R3F + Drei 因 @types/react-reconciler 版本冲突装不上（2026-12-14 实测），
- * 不硬凑，改用清单同源的 three 直接渲染：奶油碗 + 汤面配料 + 筷子 + 蒸汽，缓慢漂浮转动。
- * 装饰层：pointer-events-none、离屏/切后台暂停、prefers-reduced-motion 只渲染一帧、WebGL 失败自动隐藏。
- */
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
 
@@ -19,7 +13,7 @@ export function HeroBowl({ className }: { className?: string }) {
     try {
       renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     } catch {
-      return; // WebGL 不可用就当没有这层装饰，首页照常
+      return;
     }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -52,7 +46,6 @@ export function HeroBowl({ className }: { className?: string }) {
       return x;
     };
 
-    /* 碗身：Lathe 剖面，奶油白釉面 */
     const profile: THREE.Vector2[] = [
       new THREE.Vector2(0.02, -0.62),
       new THREE.Vector2(0.52, -0.62),
@@ -79,7 +72,6 @@ export function HeroBowl({ className }: { className?: string }) {
     );
     group.add(bowl);
 
-    /* 碗沿红圈 */
     const rimRing = new THREE.Mesh(
       track(new THREE.TorusGeometry(1.345, 0.035, 14, 64)),
       track(new THREE.MeshStandardMaterial({ color: 0x6c2bd9, roughness: 0.4 })),
@@ -88,7 +80,6 @@ export function HeroBowl({ className }: { className?: string }) {
     rimRing.position.y = 0.575;
     group.add(rimRing);
 
-    /* 汤面 */
     const soup = new THREE.Mesh(
       track(new THREE.CircleGeometry(1.2, 48)),
       track(new THREE.MeshStandardMaterial({ color: 0xff8a3d, roughness: 0.25 })),
@@ -97,7 +88,6 @@ export function HeroBowl({ className }: { className?: string }) {
     soup.position.y = 0.47;
     group.add(soup);
 
-    /* 配料：青菜叶、番茄、荷包蛋 */
     const leafMat = track(new THREE.MeshStandardMaterial({ color: 0x2f9e5f, roughness: 0.55 }));
     const tomatoMat = track(
       new THREE.MeshPhysicalMaterial({ color: 0xd92b1c, roughness: 0.25, clearcoat: 0.7 }),
@@ -106,7 +96,6 @@ export function HeroBowl({ className }: { className?: string }) {
     const yolkMat = track(new THREE.MeshStandardMaterial({ color: 0xf5a300, roughness: 0.35 }));
 
     const toppings: [THREE.Material, number, number, number, number, number][] = [
-      // 材质, x, z, 半径, y 缩放, y 位置
       [leafMat, -0.55, 0.28, 0.3, 0.32, 0.5],
       [leafMat, -0.2, -0.52, 0.26, 0.32, 0.5],
       [leafMat, 0.62, -0.3, 0.24, 0.32, 0.5],
@@ -125,7 +114,6 @@ export function HeroBowl({ className }: { className?: string }) {
     yolk.scale.y = 0.62;
     group.add(yolk);
 
-    /* 筷子：两根细长圆柱，斜搭碗沿 */
     const stickMat = track(new THREE.MeshStandardMaterial({ color: 0x8a5a33, roughness: 0.6 }));
     for (const dz of [-0.09, 0.09]) {
       const stick = new THREE.Mesh(track(new THREE.CylinderGeometry(0.028, 0.042, 2.7, 12)), stickMat);
@@ -135,7 +123,6 @@ export function HeroBowl({ className }: { className?: string }) {
       group.add(stick);
     }
 
-    /* 蒸汽：三条半透明弯管，循环上飘淡出 */
     const steams: THREE.Mesh<THREE.TubeGeometry, THREE.MeshBasicMaterial>[] = [];
     for (let i = 0; i < 3; i++) {
       const x = -0.45 + i * 0.45;
@@ -158,7 +145,6 @@ export function HeroBowl({ className }: { className?: string }) {
       group.add(steam);
     }
 
-    /* 地面软影 */
     const shadowMat = track(
       new THREE.MeshBasicMaterial({ color: 0x2a0a4a, transparent: true, opacity: 0.22, depthWrite: false }),
     );

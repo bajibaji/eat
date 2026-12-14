@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AnimatePresence,
   motion,
+  useDragControls,
   useMotionValue,
   useReducedMotion,
   useTransform,
@@ -10,14 +11,20 @@ import {
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import {
+  ApiError,
   api,
+  auth,
   aiRecipe,
   imageForAi,
   uploadImage,
   type AiMessage,
   type AiRecipe,
   type Dish,
+  type FamilyInfo,
+  type Member,
   type Order,
+  type Session,
+  type SessionUser,
   type State,
 } from "./api";
 import { CATALOG, type CatalogDish } from "./catalog";
@@ -41,22 +48,14 @@ type ThemePref = "auto" | "light" | "dark";
 
 const CATEGORIES: Category[] = ["荤菜", "素菜", "汤", "主食", "凉菜"];
 
-/* 自定义上传的图优先，没有就回落到内置成品图；都没有返回 undefined，界面用分类色块 */
 function dishImage(image: string | undefined, name: string): string | undefined {
   return image || DISH_IMAGES[name];
 }
 const SPICE = ["不辣", "微辣", "中辣", "很辣"];
 const MEALS: Meal[] = ["早餐", "午餐", "晚餐"];
-/* 不分工：人人都能点菜、接单、做菜，页签人人一样；身份只用来给菜谱和点单署名 */
 const ALL_TABS: Tab[] = ["点菜", "待做", "菜谱", "记录"];
-const DEFAULT_PEOPLE = ["佳哥", "卷哥"];
-/* 旧称呼迁移：名单和署名里再出现老婆/老公，一律换成佳哥/卷哥 */
-const NAME_MIGRATION: Record<string, string> = { 老婆: "佳哥", 老公: "卷哥" };
-const migrateName = (n: string): string => NAME_MIGRATION[n] ?? n;
 
-/* 更新公告记录在 client/src/updates.ts：每次更新新增一条，看过不再弹 */
 
-/* 每类菜一个色块：荤菜机体紫、素菜荧光绿、汤靛蓝、主食橙、凉菜薄荷 */
 const CAT_STYLE: Record<Category, { bg: string; fg: string }> = {
   荤菜: { bg: "var(--cat-meat-bg)", fg: "var(--cat-meat-fg)" },
   素菜: { bg: "var(--cat-veg-bg)", fg: "var(--cat-veg-fg)" },
@@ -104,11 +103,26 @@ function splitIngredients(s: string): string[] {
   return s.split(/[、，,]/).map((x) => x.trim()).filter(Boolean);
 }
 
-/* ---------- 基础件（Tailwind + Motion） ---------- */
+function belongsTo(d: Dish, m: Member): boolean {
+  return d.ownerId === m.id || (d.ownerId == null && d.owner === m.name);
+}
+function groupByOwner(
+  dishes: Dish[],
+  members: Member[],
+): { key: string; title: string; subtitle?: string; list: Dish[] }[] {
+  const groups: { key: string; title: string; subtitle?: string; list: Dish[] }[] = [];
+  for (const m of members) {
+    const list = dishes.filter((d) => belongsTo(d, m));
+    if (list.length > 0) groups.push({ key: `m-${m.id}`, title: `${m.name}的菜谱`, list });
+  }
+  const rest = dishes.filter((d) => !members.some((m) => belongsTo(d, m)));
+  if (rest.length > 0) groups.push({ key: "rest", title: "还没分人的菜", list: rest });
+  return groups;
+}
+
 
 const springTap = { type: "spring", stiffness: 500, damping: 28 } as const;
 
-/* 刘海/状态栏区域铺一层和页面一致的底色，滚动时内容不会从安全区漏出来 */
 function SafeAreaTopScrim({ backgroundColor }: { backgroundColor: string }) {
   return (
     <div
@@ -226,8 +240,8 @@ function Sheet({
   footer?: ReactNode;
   panelClassName?: string;
 }) {
-  /* 抽屉开着时锁住背景滚动（真正滚的是外壳根容器），免得手指在抽屉上滑、后面页面跟着跑；
-     桌面端按 Esc 也能关。关掉/卸载时恢复。 */
+  const dragControls = useDragControls();
+
   useEffect(() => {
     if (!open) return;
     const root = document.querySelector<HTMLElement>("[data-generated-space-root]");
@@ -261,6 +275,8 @@ function Sheet({
             animate={{ y: 0 }}
             transition={{ type: "spring", stiffness: 320, damping: 34 }}
             drag="y"
+            dragControls={dragControls}
+            dragListener={false}
             dragConstraints={{ top: 0, bottom: 0 }}
             dragElastic={{ top: 0, bottom: 0.6 }}
             onDragEnd={(_, info) => {
@@ -268,7 +284,13 @@ function Sheet({
             }}
             className={`absolute inset-x-0 bottom-0 mx-auto flex max-h-[92dvh] max-w-[430px] flex-col rounded-t-[28px] bg-card shadow-2xl ${panelClassName}`}
           >
-            <div className="flex shrink-0 items-center justify-between px-5 pt-3">
+            <div
+              onPointerDown={(e) => {
+                if ((e.target as HTMLElement).closest("button")) return;
+                dragControls.start(e);
+              }}
+              className="flex shrink-0 touch-none items-center justify-between px-5 pt-3"
+            >
               <span aria-hidden className="absolute left-1/2 top-2 h-1.5 w-12 -translate-x-1/2 rounded-full bg-line" />
               <h2 className="pt-2 text-2xl font-extrabold tracking-tight">{title}</h2>
               <Btn variant="soft" ariaLabel="关闭" onClick={onClose} className="mt-2 size-11 text-lg">
@@ -368,42 +390,67 @@ function Expand({ open, children }: { open: boolean; children: ReactNode }) {
   );
 }
 
-/* ---------- 主壳 ---------- */
 
 export function App() {
   const queryClient = useQueryClient();
-  const state = useQuery({ queryKey: ["state"], queryFn: () => api.getState({}) });
+  const meQuery = useQuery({ queryKey: ["me"], queryFn: () => auth.me(), staleTime: 30_000, retry: false });
+
+  useEffect(() => {
+    const onUnauthorized = () => void queryClient.invalidateQueries({ queryKey: ["me"] });
+    window.addEventListener("eat:unauthorized", onUnauthorized);
+    return () => window.removeEventListener("eat:unauthorized", onUnauthorized);
+  }, [queryClient]);
+
+  if (meQuery.isPending) return <SplashScreen />;
+  if (meQuery.isError) {
+    return <SplashScreen message="没连上服务器，检查一下网络。" onRetry={() => void meQuery.refetch()} />;
+  }
+  const boot = meQuery.data;
+  if (!boot.session) {
+    return <AuthScreen needsSetup={boot.needsSetup} onAuthed={() => void meQuery.refetch()} />;
+  }
+  if (!boot.session.family) {
+    return <FamilyGate onChanged={() => void meQuery.refetch()} onLoggedOut={() => void meQuery.refetch()} />;
+  }
+  return <Main session={boot.session} />;
+}
+
+function SplashScreen({ message, onRetry }: { message?: string; onRetry?: () => void }) {
+  return (
+    <div className="relative mx-auto flex min-h-dvh w-full max-w-[430px] flex-col items-center justify-center gap-4 bg-cream px-6 text-ink shadow-[0_0_0_1px_var(--line),0_0_64px_rgba(30,16,54,0.22)]">
+      <SafeAreaTopScrim backgroundColor="var(--cream)" />
+      <div className="flex size-16 items-center justify-center rounded-[22px] bg-tomato text-3xl font-extrabold text-white shadow-[0_16px_36px_-12px_rgba(108,43,217,0.7)]">
+        饭
+      </div>
+      {message ? (
+        <>
+          <p className="text-base font-medium text-dim">{message}</p>
+          {onRetry && (
+            <Btn onClick={onRetry} className="min-h-11 px-6 py-2.5 text-base">
+              再试一次
+            </Btn>
+          )}
+        </>
+      ) : (
+        <p className="text-base font-medium text-dim">翻菜单中…</p>
+      )}
+    </div>
+  );
+}
+
+function Main({ session }: { session: Session }) {
+  const queryClient = useQueryClient();
+  const state = useQuery({ queryKey: ["state", session.user.id], queryFn: () => api.getState() });
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["state"] });
+  const refreshAll = () => {
+    void invalidate();
+    void queryClient.invalidateQueries({ queryKey: ["me"] });
+  };
   const reduce = useReducedMotion();
 
-  /* 滚动：页面滚的是外壳的 [data-generated-space-root] 容器，不是 window。
-     之前 Lenis 接管 window 并拦下滚轮/触摸的默认滚动，容器纹丝不动，页面就滚不了。
-     现在撤掉 Lenis 走原生滚动，ScrollTrigger 在 effects.tsx 里认这个容器当 scroller。 */
 
-  /* 家里人名单 + 我是谁（只署名用：加的菜进谁的菜谱、点单记谁点的），都存本地 */
-  const [people, setPeople] = useState<string[]>(() => {
-    try {
-      const raw = localStorage.getItem("people");
-      const arr: unknown = raw ? JSON.parse(raw) : null;
-      if (Array.isArray(arr)) {
-        const names = arr
-          .filter((x): x is string => typeof x === "string" && x.trim() !== "")
-          .map(migrateName);
-        if (names.length > 0) return [...new Set(names)];
-      }
-    } catch {
-      /* 名单坏了就回默认 */
-    }
-    return DEFAULT_PEOPLE;
-  });
-  const [me, setMe] = useState<string>(() => {
-    const saved = localStorage.getItem("me-name") ?? localStorage.getItem("role");
-    return saved && saved.trim() !== "" ? migrateName(saved) : (DEFAULT_PEOPLE[0] ?? "佳哥");
-  });
-  const [peopleOpen, setPeopleOpen] = useState(false);
+  const [meOpen, setMeOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
-  /* 更新公告：本地已看版本号之后的新记录合并成一次弹，关掉才记已看。
-     第一次打开不再从 v9 一条条翻，最多只展示最近两条。 */
   const unseenUpdates = useMemo(() => {
     const seen = localStorage.getItem("announcement-seen");
     const idx = UPDATES.findIndex((u) => u.version === seen);
@@ -415,11 +462,15 @@ export function App() {
     localStorage.setItem("announcement-seen", LATEST_VERSION);
     setAnnounceOpen(false);
   };
-  const myName = people.includes(me) ? me : (people[0] ?? me);
+
+  const data = state.data;
+  const members = data?.members ?? session.members;
+  const family = data?.family ?? session.family;
+  const meUser = data?.user ?? session.user;
+  const myName = meUser.name;
 
   const [tab, setTab] = useState<Tab>("点菜");
   const [notice, setNotice] = useState("");
-  /* 提示条 4 秒后自己消失，不用每次手动点 ×；新提示进来重新计时 */
   useEffect(() => {
     if (!notice) return;
     const t = setTimeout(() => setNotice(""), 4000);
@@ -431,7 +482,6 @@ export function App() {
   const [meal, setMeal] = useState<Meal>(defaultMeal);
   const [orderNote, setOrderNote] = useState("");
 
-  /* 深浅色：auto 跟系统，light/dark 手动定死，都记在本地 */
   const [themePref, setThemePref] = useState<ThemePref>(() => {
     const t = localStorage.getItem("theme-pref");
     return t === "dark" || t === "light" ? t : "auto";
@@ -464,8 +514,6 @@ export function App() {
         })),
       }),
     onSuccess: () => {
-      /* 先用当前选择拼提示，再把日期/餐次复位到今天/当前餐次，
-         不然下一单打开点菜单还停在上次选的日子，容易点错天 */
       const placedLabel = `${dateLabel(mealDate)}${meal}`;
       setCart([]);
       setOrderNote("");
@@ -479,95 +527,11 @@ export function App() {
     onSettled: invalidate,
   });
 
-  const renameOwner = useMutation({
-    mutationFn: (args: { from: string; to: string }) => api.renameOwner(args),
-    onError: fail,
-    onSettled: invalidate,
-  });
-
-  /* 名单改动落本地；改名还要把菜谱署名和历史点单一起改（renameOwner） */
-  const savePeople = (next: string[]) => {
-    setPeople(next);
-    localStorage.setItem("people", JSON.stringify(next));
-  };
-  const switchMe = (name: string) => {
-    setMe(name);
-    localStorage.setItem("me-name", name);
-  };
-  const addPerson = (name: string) => {
-    if (people.includes(name)) {
-      setNotice(`「${name}」已经在名单里了。`);
-      return;
-    }
-    savePeople([...people, name]);
-    setNotice(`「${name}」加进家里人了。`);
-  };
-  const renamePerson = (from: string, to: string) => {
-    if (from === to) return;
-    if (people.includes(to)) {
-      setNotice(`「${to}」已经在名单里了。`);
-      return;
-    }
-    savePeople(people.map((p) => (p === from ? to : p)));
-    if (me === from) switchMe(to);
-    renameOwner.mutate({ from, to });
-    setNotice(`改好了，${from}的菜谱和点单都记到${to}名下。`);
-  };
-  const removePerson = (name: string) => {
-    if (people.length <= 1) {
-      setNotice("至少留一个人。");
-      return;
-    }
-    const next = people.filter((p) => p !== name);
-    savePeople(next);
-    if (me === name && next[0]) switchMe(next[0]);
-    setNotice(`「${name}」移出名单，名下的菜谱还留着。`);
-  };
-
-  /* 迁移后的名单/身份写回本地，旧称呼不再留底 */
-  useEffect(() => {
-    try {
-      localStorage.setItem("people", JSON.stringify(people));
-      localStorage.setItem("me-name", myName);
-    } catch {
-      /* 存不上不影响用 */
-    }
-    // 只在挂载时写一次
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const data = state.data;
-
-  /* 库里已存的旧称呼署名（菜谱 owner、点单 orderedBy）一次性改成佳哥/卷哥，改完打标记不再重复跑 */
-  const renamedRef = useRef(false);
-  useEffect(() => {
-    if (!data || renamedRef.current) return;
-    renamedRef.current = true;
-    try {
-      if (localStorage.getItem("names-v2")) return;
-      localStorage.setItem("names-v2", "1");
-    } catch {
-      /* 标记存不上也只多跑一次空改名，无妨 */
-    }
-    const stale = new Set<string>();
-    for (const d of data.dishes) if (NAME_MIGRATION[d.owner]) stale.add(d.owner);
-    for (const o of data.orders) if (NAME_MIGRATION[o.orderedBy]) stale.add(o.orderedBy);
-    for (const from of stale) {
-      const to = NAME_MIGRATION[from];
-      if (to) renameOwner.mutate({ from, to });
-    }
-    // renameOwner 是稳定的 mutation 引用
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data]);
-
-  /* 切页/数据回来后让 ScrollTrigger 重新量位置，Reveal 才不会错位 */
   useEffect(() => {
     const raf = requestAnimationFrame(() => ScrollTrigger.refresh());
     return () => cancelAnimationFrame(raf);
   }, [tab, data]);
 
-  /* 切页签回到顶部：真正滚动的是外壳根容器，window 只是兜底。
-     不然在长列表底部切过去，新页签也停在半中间，还得往上翻。 */
   useEffect(() => {
     document.querySelector("[data-generated-space-root]")?.scrollTo({ top: 0 });
     window.scrollTo({ top: 0 });
@@ -608,47 +572,27 @@ export function App() {
 
       <header className="mx-auto max-w-[430px] px-4 pt-4">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <div
-              role="group"
-              aria-label="我是谁"
-              className="no-scrollbar flex min-w-0 overflow-x-auto rounded-full bg-card p-1 shadow-sm ring-1 ring-line"
-            >
-              {people.map((p) => {
-                const selected = myName === p;
-                return (
-                  <motion.button
-                    key={p}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => switchMe(p)}
-                    whileTap={{ scale: 0.95 }}
-                    transition={springTap}
-                    className={`relative flex min-h-11 shrink-0 cursor-pointer items-center rounded-full px-4 py-2 text-base font-bold ${
-                      selected ? "text-white" : "text-dim"
-                    }`}
-                  >
-                    {selected && (
-                      <motion.span
-                        layoutId="role-pill"
-                        transition={{ type: "spring", stiffness: 420, damping: 32 }}
-                        className="absolute inset-0 rounded-full bg-tomato"
-                      />
-                    )}
-                    <span className="relative">我是{p}</span>
-                  </motion.button>
-                );
-              })}
-            </div>
-            <Btn
-              variant="soft"
-              onClick={() => setPeopleOpen(true)}
-              ariaLabel="管理家里人"
-              className="min-h-11 shrink-0 px-3 py-2 text-sm"
-            >
-              家人
-            </Btn>
-          </div>
+          <motion.button
+            type="button"
+            onClick={() => setMeOpen(true)}
+            aria-label={`我的：${myName}，点开看家庭和账号设置`}
+            whileTap={{ scale: 0.96 }}
+            transition={springTap}
+            className="flex min-h-12 min-w-0 cursor-pointer items-center gap-2 rounded-full bg-card py-1 pl-1 pr-3 shadow-sm ring-1 ring-line"
+          >
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-tomato text-lg font-extrabold text-white">
+              {myName.slice(0, 1)}
+            </span>
+            <span className="flex min-w-0 flex-col items-start leading-tight">
+              <span className="max-w-[7.5rem] truncate text-base font-extrabold">{myName}</span>
+              <span className="max-w-[7.5rem] truncate text-xs font-medium text-dim">
+                {family?.name ?? ""}
+              </span>
+            </span>
+            <span aria-hidden className="shrink-0 text-base leading-none text-dim">
+              ⌄
+            </span>
+          </motion.button>
           <div className="flex shrink-0 items-center gap-2">
             <Btn
               variant="soft"
@@ -675,7 +619,6 @@ export function App() {
             </motion.button>
           </div>
         </div>
-        <p className="mt-3 px-1 text-sm font-medium text-dim">菜谱各加各的，点菜做菜谁有空谁上。</p>
       </header>
 
       <main className="mx-auto max-w-[430px] px-4 pb-48">
@@ -723,6 +666,7 @@ export function App() {
               {tab === "点菜" && (
                 <OrderTab
                   data={data}
+                  members={members}
                   pending={pending}
                   cart={cart}
                   addToCart={addToCart}
@@ -735,7 +679,13 @@ export function App() {
                 <PendingTab orders={pending} goOrder={() => setTab("点菜")} setNotice={setNotice} />
               )}
               {tab === "菜谱" && (
-                <RecipesTab data={data} people={people} myName={myName} setNotice={setNotice} />
+                <RecipesTab
+                  data={data}
+                  members={members}
+                  me={meUser}
+                  setNotice={setNotice}
+                  onKeyChanged={refreshAll}
+                />
               )}
               {tab === "记录" && (
                 <HistoryTab
@@ -762,7 +712,6 @@ export function App() {
         )}
       </main>
 
-      {/* 底部导航：悬浮胶囊，选中态共享元素滑动 */}
       <nav aria-label="主导航" className="fixed inset-x-0 bottom-0 z-30 pb-safe">
         <div className="mx-auto max-w-[430px] px-4 pb-3">
           <div className="flex rounded-full bg-card p-1.5 shadow-[0_16px_36px_-14px_rgba(30,16,54,0.45)] ring-1 ring-line">
@@ -806,7 +755,6 @@ export function App() {
         </div>
       </nav>
 
-      {/* 点单条 */}
       <AnimatePresence>
       {cart.length > 0 && tab === "点菜" && (
           <motion.div
@@ -837,7 +785,6 @@ export function App() {
       )}
       </AnimatePresence>
 
-      {/* 点单确认 */}
       <Sheet
         open={sheetOpen}
         onClose={() => setSheetOpen(false)}
@@ -928,21 +875,23 @@ export function App() {
         </div>
       </Sheet>
 
-      {/* 家里人管理：改名会把菜谱署名和历史点单一起改 */}
-      <PeopleSheet
-        open={peopleOpen}
-        onClose={() => setPeopleOpen(false)}
-        people={people}
-        onAdd={addPerson}
-        onRename={renamePerson}
-        onRemove={removePerson}
+      <MeSheet
+        open={meOpen}
+        onClose={() => setMeOpen(false)}
+        me={meUser}
+        family={family}
+        members={members}
         setNotice={setNotice}
+        onChanged={refreshAll}
+        onLogout={async () => {
+          await auth.logout();
+          queryClient.removeQueries({ queryKey: ["state"] });
+          void queryClient.invalidateQueries({ queryKey: ["me"] });
+        }}
       />
 
-      {/* 许愿：填好点提交，Cloudflare 接口自动在 bajibaji/eat 生成 PR 条目 */}
       <FeedbackSheet open={feedbackOpen} onClose={() => setFeedbackOpen(false)} page={tab} />
 
-      {/* 更新公告：没看过的更新合并展示，关掉才记已看 */}
       <Sheet
         open={announceOpen}
         onClose={closeAnnouncement}
@@ -991,11 +940,7 @@ export function App() {
   );
 }
 
-/* ---------- 许愿（原反馈问题） ---------- */
 
-/* 提交后由 Cloudflare 上的 eat Worker 接口（worker.js 里的 /api/feedback）拿密钥
-   自动在 bajibaji/eat 建分支和 PR，不跳 GitHub 页面。接口地址相对当前站点：
-   Cloudflare 版同源命中 Worker；空间版没有这个接口，会如实提示提交失败。 */
 const FEEDBACK_API = "api/feedback";
 
 type FeedbackPhase =
@@ -1034,9 +979,6 @@ function FeedbackSheet({ open, onClose, page }: { open: boolean; onClose: () => 
         });
         return;
       }
-      /* 服务端给了说法就用服务端的（如 Cloudflare 接口未配密钥的 503）；
-         没给说法又 404，说明请求根本没到接口——多半是在空间里打开的，
-         空间没有这个接口，如实告诉用户去 Cloudflare 版提交，不再笼统说网络问题 */
       let message: string;
       if (typeof rec.error === "string" && rec.error) {
         message = rec.error;
@@ -1151,114 +1093,689 @@ function FeedbackSheet({ open, onClose, page }: { open: boolean; onClose: () => 
   );
 }
 
-/* ---------- 家里人 ---------- */
+const primaryBtnCls =
+  "flex h-14 w-full cursor-pointer items-center justify-center rounded-full bg-tomato text-lg font-extrabold text-white shadow-[0_10px_24px_-10px_rgba(108,43,217,0.7)] transition-opacity disabled:cursor-not-allowed disabled:opacity-50";
 
-function PeopleSheet({
+function AuthScreen({ needsSetup, onAuthed }: { needsSetup: boolean; onAuthed: () => void }) {
+  const [mode, setMode] = useState<"login" | "register">(needsSetup ? "register" : "login");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [name, setName] = useState("");
+  const [familyMode, setFamilyMode] = useState<"join" | "create">("join");
+  const [familyName, setFamilyName] = useState("");
+  const [inviteCode, setInviteCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async () => {
+    if (busy) return;
+    setError("");
+    if (!username.trim() || !password) {
+      setError("用户名和密码都要填。");
+      return;
+    }
+    if (mode === "register") {
+      if (!name.trim()) {
+        setError("写一下家里怎么称呼你，比如：佳哥。");
+        return;
+      }
+      if (password.length < 6) {
+        setError("密码至少 6 位。");
+        return;
+      }
+      if (!needsSetup) {
+        if (familyMode === "join" && !inviteCode.trim()) {
+          setError("填一下家庭码（问家里的站长要）。");
+          return;
+        }
+        if (familyMode === "create" && !familyName.trim()) {
+          setError("给新家庭起个名字。");
+          return;
+        }
+      }
+    }
+    setBusy(true);
+    try {
+      if (mode === "login") {
+        await auth.login(username.trim(), password);
+      } else {
+        await auth.register({
+          username: username.trim(),
+          password,
+          name: name.trim(),
+          ...(needsSetup
+            ? {}
+            : {
+                familyMode,
+                familyName: familyName.trim(),
+                inviteCode: inviteCode.trim().toUpperCase(),
+              }),
+        });
+      }
+      onAuthed();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "没连上，稍后再试。");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="relative mx-auto flex min-h-dvh w-full max-w-[430px] flex-col bg-cream text-ink shadow-[0_0_0_1px_var(--line),0_0_64px_rgba(30,16,54,0.22)]">
+      <SafeAreaTopScrim backgroundColor="var(--cream)" />
+      <main className="flex flex-1 flex-col px-5 pb-10 pt-10">
+        <div className="mx-auto flex size-16 items-center justify-center rounded-[22px] bg-tomato text-3xl font-extrabold text-white shadow-[0_16px_36px_-12px_rgba(108,43,217,0.7)]">
+          饭
+        </div>
+        <h1 className="mt-4 text-center text-3xl font-extrabold tracking-tight">家庭点餐</h1>
+        <p className="mt-1.5 text-center text-base font-medium text-dim">菜谱按人分，谁有空谁做。</p>
+
+        <div className="mt-6 rounded-[28px] bg-card p-5 shadow-sm ring-1 ring-line">
+          <div className="flex rounded-full bg-soft p-1" role="group" aria-label="登录还是注册">
+            {(
+              [
+                ["login", "登录"],
+                ["register", "注册"],
+              ] as const
+            ).map(([v, label]) => (
+              <button
+                key={v}
+                type="button"
+                aria-pressed={mode === v}
+                onClick={() => {
+                  setMode(v);
+                  setError("");
+                }}
+                className={`flex-1 cursor-pointer rounded-full py-2.5 text-base font-bold transition-colors ${
+                  mode === v ? "bg-tomato text-white" : "text-dim"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {needsSetup && mode === "register" && (
+            <div className="mt-4 rounded-2xl bg-soft px-4 py-3 text-sm font-medium leading-relaxed text-ink">
+              第一次使用：注册的第一个账号就是
+              <span className="font-extrabold text-tomato">站长</span>
+              ，自动建好家庭并接管现有的菜谱和点单；以后家人注册时填家庭码加入。
+            </div>
+          )}
+
+          <form
+            className="mt-4 space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submit();
+            }}
+          >
+            <div>
+              <label htmlFor="auth-username" className="mb-1.5 block text-base font-bold">
+                用户名
+              </label>
+              <input
+                id="auth-username"
+                name="username"
+                autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="登录用，2-20 位"
+                maxLength={20}
+                className={inputCls}
+              />
+            </div>
+            {mode === "register" && (
+              <div>
+                <label htmlFor="auth-name" className="mb-1.5 block text-base font-bold">
+                  家里怎么称呼你
+                </label>
+                <input
+                  id="auth-name"
+                  name="nickname"
+                  autoComplete="nickname"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="如：佳哥"
+                  maxLength={12}
+                  className={inputCls}
+                />
+              </div>
+            )}
+            <div>
+              <label htmlFor="auth-password" className="mb-1.5 block text-base font-bold">
+                密码
+              </label>
+              <input
+                id="auth-password"
+                name="password"
+                type="password"
+                autoComplete={mode === "login" ? "current-password" : "new-password"}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={mode === "register" ? "至少 6 位" : "输入密码"}
+                maxLength={100}
+                className={inputCls}
+              />
+            </div>
+
+            {mode === "register" && !needsSetup && (
+              <div>
+                <p className="mb-1.5 text-base font-bold">家庭</p>
+                <div className="flex rounded-full bg-soft p-1" role="group" aria-label="加入还是创建家庭">
+                  {(
+                    [
+                      ["join", "加入已有家庭"],
+                      ["create", "创建新家庭"],
+                    ] as const
+                  ).map(([v, label]) => (
+                    <button
+                      key={v}
+                      type="button"
+                      aria-pressed={familyMode === v}
+                      onClick={() => setFamilyMode(v)}
+                      className={`flex-1 cursor-pointer rounded-full py-2.5 text-sm font-bold transition-colors ${
+                        familyMode === v ? "bg-tomato text-white" : "text-dim"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-2.5">
+                  {familyMode === "join" ? (
+                    <input
+                      aria-label="家庭码"
+                      name="invite-code"
+                      autoCapitalize="characters"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      value={inviteCode}
+                      onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                      placeholder="家庭码（问站长要）"
+                      maxLength={8}
+                      className={`${inputCls} uppercase tracking-[0.2em]`}
+                    />
+                  ) : (
+                    <input
+                      aria-label="新家庭的名字"
+                      value={familyName}
+                      onChange={(e) => setFamilyName(e.target.value)}
+                      placeholder="给新家庭起个名，如：卷哥的家"
+                      maxLength={20}
+                      className={inputCls}
+                    />
+                  )}
+                </div>
+              </div>
+            )}
+
+            {error && (
+              <p role="alert" className="text-base font-medium text-tomato-deep">
+                {error}
+              </p>
+            )}
+
+            <button type="submit" disabled={busy} className={primaryBtnCls}>
+              {busy
+                ? "稍等…"
+                : mode === "login"
+                  ? "登录"
+                  : needsSetup
+                    ? "注册，成为站长"
+                    : familyMode === "create"
+                      ? "注册并创建家庭"
+                      : "注册并加入家庭"}
+            </button>
+          </form>
+        </div>
+
+        <p className="mt-4 text-center text-sm font-medium text-dim">
+          {mode === "login"
+            ? "还没有账号？点上面的「注册」，第一个注册的人自动成为站长。"
+            : "登录状态会记在这台设备上，30 天内不用重新输。"}
+        </p>
+      </main>
+    </div>
+  );
+}
+
+function FamilyGate({ onChanged, onLoggedOut }: { onChanged: () => void; onLoggedOut: () => void }) {
+  const [mode, setMode] = useState<"join" | "create">("join");
+  const [code, setCode] = useState("");
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async () => {
+    if (busy) return;
+    setError("");
+    if (mode === "join" && !code.trim()) {
+      setError("填一下家庭码。");
+      return;
+    }
+    if (mode === "create" && !name.trim()) {
+      setError("给家庭起个名字。");
+      return;
+    }
+    setBusy(true);
+    try {
+      if (mode === "join") await api.joinFamily({ code: code.trim().toUpperCase() });
+      else await api.createFamily({ name: name.trim() });
+      onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "没成功，再试一次。");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="relative mx-auto flex min-h-dvh w-full max-w-[430px] flex-col bg-cream text-ink shadow-[0_0_0_1px_var(--line),0_0_64px_rgba(30,16,54,0.22)]">
+      <SafeAreaTopScrim backgroundColor="var(--cream)" />
+      <main className="flex flex-1 flex-col px-5 pb-10 pt-12">
+        <div className="mx-auto flex size-14 items-center justify-center rounded-[20px] bg-tomato text-2xl font-extrabold text-white shadow-[0_16px_36px_-12px_rgba(108,43,217,0.7)]">
+          家
+        </div>
+        <h1 className="mt-4 text-center text-2xl font-extrabold tracking-tight">你还没进家庭</h1>
+        <p className="mt-2 text-center text-base font-medium leading-relaxed text-dim">
+          填家庭码加入家人的家庭，或者自己建一个新家庭。
+        </p>
+        <div className="mt-6 rounded-[28px] bg-card p-5 shadow-sm ring-1 ring-line">
+          <div className="flex rounded-full bg-soft p-1" role="group" aria-label="加入还是创建家庭">
+            {(
+              [
+                ["join", "加入已有家庭"],
+                ["create", "创建新家庭"],
+              ] as const
+            ).map(([v, label]) => (
+              <button
+                key={v}
+                type="button"
+                aria-pressed={mode === v}
+                onClick={() => {
+                  setMode(v);
+                  setError("");
+                }}
+                className={`flex-1 cursor-pointer rounded-full py-2.5 text-sm font-bold transition-colors ${
+                  mode === v ? "bg-tomato text-white" : "text-dim"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="mt-4">
+            {mode === "join" ? (
+              <input
+                aria-label="家庭码"
+                autoCapitalize="characters"
+                autoCorrect="off"
+                spellCheck={false}
+                value={code}
+                onChange={(e) => setCode(e.target.value.toUpperCase())}
+                placeholder="家庭码（问站长要）"
+                maxLength={8}
+                className={`${inputCls} uppercase tracking-[0.2em]`}
+              />
+            ) : (
+              <input
+                aria-label="新家庭的名字"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="给新家庭起个名"
+                maxLength={20}
+                className={inputCls}
+              />
+            )}
+          </div>
+          {error && (
+            <p role="alert" className="mt-3 text-base font-medium text-tomato-deep">
+              {error}
+            </p>
+          )}
+          <button type="button" onClick={() => void submit()} disabled={busy} className={`${primaryBtnCls} mt-4`}>
+            {busy ? "稍等…" : mode === "join" ? "加入家庭" : "创建家庭"}
+          </button>
+        </div>
+        <button
+          type="button"
+          onClick={async () => {
+            await auth.logout();
+            onLoggedOut();
+          }}
+          className="mx-auto mt-5 min-h-11 cursor-pointer px-4 text-base font-bold text-dim"
+        >
+          退出登录
+        </button>
+      </main>
+    </div>
+  );
+}
+
+function MeSheet({
   open,
   onClose,
-  people,
-  onAdd,
-  onRename,
-  onRemove,
+  me,
+  family,
+  members,
   setNotice,
+  onChanged,
+  onLogout,
 }: {
   open: boolean;
   onClose: () => void;
-  people: string[];
-  onAdd: (name: string) => void;
-  onRename: (from: string, to: string) => void;
-  onRemove: (name: string) => void;
+  me: SessionUser;
+  family: FamilyInfo | null;
+  members: Member[];
   setNotice: (s: string) => void;
+  onChanged: () => void;
+  onLogout: () => void | Promise<void>;
 }) {
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [newName, setNewName] = useState("");
-  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  const [nameDraft, setNameDraft] = useState(me.name);
+  const [keyDraft, setKeyDraft] = useState("");
+  const [savingKey, setSavingKey] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState<number | null>(null);
+  const [confirmRegen, setConfirmRegen] = useState(false);
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const [confirmLogout, setConfirmLogout] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setNameDraft(me.name);
+    setKeyDraft("");
+    setSavingKey(false);
+    setConfirmRemove(null);
+    setConfirmRegen(false);
+    setConfirmLeave(false);
+    setConfirmLogout(false);
+  }, [open, me.name]);
+
+  const run = async (fn: () => Promise<unknown>, okMsg: string) => {
+    try {
+      await fn();
+      setNotice(okMsg);
+      onChanged();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : "没成功，再试一次。");
+    }
+  };
+
+  const saveName = () => {
+    const n = nameDraft.trim();
+    if (!n || n === me.name) return;
+    void run(() => api.updateMe({ name: n }), `改好了，现在叫「${n}」。`);
+  };
+
+  const saveKey = async () => {
+    const key = keyDraft.trim();
+    if (key.length < 8 || savingKey) return;
+    setSavingKey(true);
+    try {
+      const r = await api.setAiKey({ key });
+      setKeyDraft("");
+      setNotice(`Key 存好了${r.aiKeyHint ? `（${r.aiKeyHint}）` : ""}，AI 写菜谱会用你自己的额度。`);
+      onChanged();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : "没存上，再试一次。");
+    } finally {
+      setSavingKey(false);
+    }
+  };
+
+  const copyCode = async () => {
+    if (!family) return;
+    try {
+      await navigator.clipboard.writeText(family.inviteCode);
+      setNotice("家庭码复制好了，发给家人注册时填上。");
+    } catch {
+      setNotice(`家庭码：${family.inviteCode}`);
+    }
+  };
+
+  const roleTag = (m: Member) => (
+    <>
+      {m.isSiteOwner && (
+        <span className="shrink-0 rounded-full bg-[var(--cat-staple-bg)] px-2 py-0.5 text-xs font-bold text-[var(--cat-staple-fg)]">
+          站长
+        </span>
+      )}
+      {m.isOwner && (
+        <span className="shrink-0 rounded-full bg-[var(--cat-meat-bg)] px-2 py-0.5 text-xs font-bold text-[var(--cat-meat-fg)]">
+          家庭主
+        </span>
+      )}
+      {m.isMe && (
+        <span className="shrink-0 rounded-full bg-soft px-2 py-0.5 text-xs font-bold text-dim">我</span>
+      )}
+    </>
+  );
 
   return (
-    <Sheet open={open} onClose={onClose} title="家里人">
-      <div className="space-y-6">
-        <p className="text-base font-medium text-dim">
-          菜谱按人分：加菜时记在谁名下，就是谁的菜谱。改名的话，名下的菜谱和点单一起跟着改。
-        </p>
-        <ul className="space-y-3">
-          {people.map((p) => (
-            <li key={p} className="flex items-center gap-2">
-              <input
-                aria-label={`${p}的名字`}
-                value={drafts[p] ?? p}
-                onChange={(e) => setDrafts((prev) => ({ ...prev, [p]: e.target.value }))}
-                className={`${inputCls} min-w-0 flex-1`}
-              />
-              <Btn
-                variant="soft"
-                className="shrink-0 px-4 py-2.5 text-base"
-                onClick={() => {
-                  const to = (drafts[p] ?? p).trim();
-                  if (!to) {
-                    setNotice("名字不能为空。");
-                    return;
-                  }
-                  onRename(p, to);
-                }}
-              >
-                改名
-              </Btn>
-              {confirmRemove === p ? (
-                <Btn
-                  variant="danger-soft"
-                  className="shrink-0 px-4 py-2.5 text-base"
-                  onClick={() => {
-                    onRemove(p);
-                    setConfirmRemove(null);
-                  }}
-                >
-                  真移？
-                </Btn>
-              ) : (
-                <Btn
-                  variant="ghost"
-                  ariaLabel={`把${p}移出名单`}
-                  className="shrink-0 px-3 py-2.5 text-base text-dim"
-                  onClick={() => setConfirmRemove(p)}
-                >
-                  移出
-                </Btn>
-              )}
-            </li>
-          ))}
-        </ul>
-        <div>
-          <p className="mb-2.5 text-base font-bold">再加一个人</p>
-          <div className="flex gap-2">
+    <Sheet open={open} onClose={onClose} title="我的">
+      <div className="space-y-7">
+        <section>
+          <h3 className="text-lg font-extrabold tracking-tight">账号</h3>
+          <p className="mt-0.5 text-sm font-medium text-dim">登录名 @{me.username}</p>
+          <div className="mt-3 flex gap-2">
             <input
-              aria-label="新成员的名字"
-              placeholder="名字，如：妈妈"
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
+              aria-label="家里怎么称呼我"
+              value={nameDraft}
+              onChange={(e) => setNameDraft(e.target.value)}
+              maxLength={12}
+              placeholder="家里怎么称呼你"
               className={`${inputCls} min-w-0 flex-1`}
             />
             <Btn
+              disabled={nameDraft.trim() === "" || nameDraft.trim() === me.name}
+              onClick={saveName}
               className="shrink-0 px-5 py-3"
-              onClick={() => {
-                const name = newName.trim();
-                if (!name) {
-                  setNotice("先写个名字。");
-                  return;
-                }
-                onAdd(name);
-                setNewName("");
-              }}
             >
-              加进来
+              改名
             </Btn>
           </div>
-        </div>
+          <p className="mt-1.5 text-sm font-medium text-dim">改名字后，你名下的菜谱和点单也跟着改。</p>
+        </section>
+
+        {family && (
+          <section>
+            <h3 className="text-lg font-extrabold tracking-tight">家庭</h3>
+            <div className="mt-3 rounded-[20px] bg-soft p-4">
+              <p className="text-base font-extrabold">{family.name}</p>
+              <div className="mt-2 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-dim">家庭码（家人注册时填它加入）</p>
+                  <p className="text-lg font-extrabold tracking-[0.25em] text-tomato">{family.inviteCode}</p>
+                </div>
+                <Btn variant="outline" onClick={() => void copyCode()} className="min-h-11 shrink-0 px-4 py-2 text-sm">
+                  复制
+                </Btn>
+              </div>
+              {family.isOwner && (
+                <div className="mt-1">
+                  {confirmRegen ? (
+                    <div className="flex items-center gap-2">
+                      <Btn
+                        variant="danger-soft"
+                        className="min-h-11 px-4 py-2 text-sm"
+                        onClick={() => {
+                          setConfirmRegen(false);
+                          void run(() => api.regenerateInvite(), "家庭码换新了，旧码作废。");
+                        }}
+                      >
+                        真换？旧码会作废
+                      </Btn>
+                      <Btn variant="ghost" className="min-h-11 px-3 py-2 text-sm text-dim" onClick={() => setConfirmRegen(false)}>
+                        算了
+                      </Btn>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRegen(true)}
+                      className="min-h-11 cursor-pointer text-sm font-bold text-dim"
+                    >
+                      换个新家庭码（旧码作废）
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <ul className="mt-3 space-y-2">
+              <li className="text-sm font-bold text-dim">家庭成员 · {members.length} 人</li>
+              {members.map((m) => (
+                <li
+                  key={m.id}
+                  className="flex items-center gap-2 rounded-2xl bg-card px-3 py-2 ring-1 ring-line"
+                >
+                  <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-soft text-base font-extrabold text-tomato">
+                    {m.name.slice(0, 1)}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-base font-bold">{m.name}</span>
+                  {roleTag(m)}
+                  {family.isOwner && !m.isMe && (
+                    confirmRemove === m.id ? (
+                      <Btn
+                        variant="danger-soft"
+                        className="min-h-11 shrink-0 px-4 py-2 text-sm"
+                        onClick={() => {
+                          setConfirmRemove(null);
+                          void run(() => api.removeMember({ memberId: m.id }), `「${m.name}」移出家庭了，菜谱还留在家里。`);
+                        }}
+                      >
+                        真移？
+                      </Btn>
+                    ) : (
+                      <Btn
+                        variant="ghost"
+                        ariaLabel={`把${m.name}移出家庭`}
+                        className="min-h-11 shrink-0 px-3 py-2 text-sm text-dim"
+                        onClick={() => setConfirmRemove(m.id)}
+                      >
+                        移出
+                      </Btn>
+                    )
+                  )}
+                </li>
+              ))}
+            </ul>
+
+            {!family.isOwner && (
+              <div className="mt-2">
+                {confirmLeave ? (
+                  <div className="flex items-center gap-2">
+                    <Btn
+                      variant="danger-soft"
+                      className="min-h-11 px-4 py-2 text-sm"
+                      onClick={() => {
+                        setConfirmLeave(false);
+                        void run(() => api.leaveFamily(), "你退出这个家庭了。");
+                      }}
+                    >
+                      真退出？
+                    </Btn>
+                    <Btn variant="ghost" className="min-h-11 px-3 py-2 text-sm text-dim" onClick={() => setConfirmLeave(false)}>
+                      算了
+                    </Btn>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmLeave(true)}
+                    className="min-h-11 cursor-pointer text-sm font-bold text-dim"
+                  >
+                    退出这个家庭
+                  </button>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        <section>
+          <h3 className="text-lg font-extrabold tracking-tight">AI 写菜谱</h3>
+          {me.isSiteOwner ? (
+            <p className="mt-2 rounded-2xl bg-soft px-4 py-3 text-sm font-medium leading-relaxed text-ink">
+              你是站长：AI 菜谱用 Cloudflare 里部署的 DeepSeek 密钥，token 费用记在站长自己的账上。
+              家里其他成员要用 AI，得填他们自己的 Key，不会花你的额度。
+            </p>
+          ) : (
+            <>
+              <p className="mt-2 text-sm font-medium leading-relaxed text-dim">
+                站长的 DeepSeek 额度只给站长本人用。想用 AI 写菜谱，填你自己的 DeepSeek API Key（花你自己的额度）；
+                不填就不用 AI，其他功能照常用。
+              </p>
+              {me.hasAiKey && (
+                <div className="mt-3 flex items-center justify-between gap-2 rounded-2xl bg-soft px-4 py-2.5">
+                  <span className="text-base font-bold">已填自己的 Key（{me.aiKeyHint || "已保存"}）</span>
+                  <Btn
+                    variant="ghost"
+                    className="min-h-11 shrink-0 px-3 py-2 text-sm text-dim"
+                    onClick={() => void run(() => api.setAiKey({ key: "" }), "自己的 Key 清除好了。")}
+                  >
+                    清除
+                  </Btn>
+                </div>
+              )}
+              <div className="mt-3 flex gap-2">
+                <input
+                  aria-label="我的 DeepSeek API Key"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={keyDraft}
+                  onChange={(e) => setKeyDraft(e.target.value)}
+                  placeholder="sk-… 粘贴你自己的 Key"
+                  maxLength={200}
+                  className={`${inputCls} min-w-0 flex-1`}
+                />
+                <Btn
+                  disabled={keyDraft.trim().length < 8 || savingKey}
+                  onClick={() => void saveKey()}
+                  className="shrink-0 px-5 py-3"
+                >
+                  {savingKey ? "存着…" : "保存"}
+                </Btn>
+              </div>
+              <p className="mt-1.5 text-xs font-medium text-dim">
+                Key 加密存在本站数据库里，只用来替你调 AI；到 DeepSeek 开放平台就能创建。
+              </p>
+            </>
+          )}
+        </section>
+
+        <section className="pb-2">
+          {confirmLogout ? (
+            <div className="flex gap-2">
+              <Btn
+                variant="danger-soft"
+                className="h-12 flex-1 py-3 text-base"
+                onClick={() => {
+                  setConfirmLogout(false);
+                  void onLogout();
+                }}
+              >
+                真退出登录？
+              </Btn>
+              <Btn variant="soft" className="h-12 px-5 py-3 text-base" onClick={() => setConfirmLogout(false)}>
+                算了
+              </Btn>
+            </div>
+          ) : (
+            <Btn variant="soft" onClick={() => setConfirmLogout(true)} className="h-12 w-full py-3 text-base">
+              退出登录
+            </Btn>
+          )}
+        </section>
       </div>
     </Sheet>
   );
 }
 
-/* ---------- 点菜 ---------- */
 
 function DishCard({
   name,
@@ -1305,7 +1822,7 @@ function DishCard({
             aria-expanded={open}
             aria-label={`${name}做法`}
             onClick={onToggleOpen}
-            className="relative block h-32 w-full cursor-pointer overflow-hidden text-left"
+            className="relative block h-28 w-full cursor-pointer overflow-hidden text-left"
             style={{ backgroundColor: c.bg }}
           >
             {showImg ? (
@@ -1343,21 +1860,36 @@ function DishCard({
           </button>
 
           <div className="flex flex-1 flex-col p-3.5">
-            <button
-              type="button"
-              aria-expanded={open}
-              aria-label={`${name}做法`}
-              onClick={onToggleOpen}
-              className="cursor-pointer text-left"
-            >
-              <span className="block text-xl font-extrabold leading-tight tracking-tight">{name}</span>
-              <span className="mt-1 block text-sm font-medium text-dim">
-                {category} · 约{minutes}分钟{extraMeta ? ` · ${extraMeta}` : ""}
-              </span>
-              {ingredients && (
-                <span className="mt-1 line-clamp-2 block text-sm leading-snug text-dim">{ingredients}</span>
-              )}
-            </button>
+            <div className="flex items-start justify-between gap-1">
+              <button
+                type="button"
+                aria-expanded={open}
+                aria-label={`${name}做法`}
+                onClick={onToggleOpen}
+                className="min-w-0 flex-1 cursor-pointer text-left"
+              >
+                <span className="block text-xl font-extrabold leading-tight tracking-tight">{name}</span>
+                <span className="mt-1 block text-sm font-medium text-dim">
+                  {category} · 约{minutes}分钟{extraMeta ? ` · ${extraMeta}` : ""}
+                </span>
+                {ingredients && (
+                  <span className="mt-1 line-clamp-2 block text-sm leading-snug text-dim">{ingredients}</span>
+                )}
+              </button>
+              <motion.button
+                type="button"
+                aria-expanded={open}
+                aria-label={open ? `收起${name}做法` : `展开${name}做法`}
+                onClick={onToggleOpen}
+                whileTap={{ scale: 0.9 }}
+                transition={springTap}
+                className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-soft text-base font-bold text-tomato"
+              >
+                <span aria-hidden className={`inline-block transition-transform ${open ? "rotate-180" : ""}`}>
+                  ▾
+                </span>
+              </motion.button>
+            </div>
 
             <Expand open={open}>
               <div className="mt-3 border-t border-line pt-3">
@@ -1365,31 +1897,44 @@ function DishCard({
               </div>
             </Expand>
 
-            <div className="mt-auto flex items-center justify-between pt-3">
-              <Btn variant="ghost" ariaLabel={open ? `收起${name}做法` : `展开${name}做法`} ariaExpanded={open} onClick={onToggleOpen} className="min-h-11 px-2 py-2 text-sm text-tomato">
-                {open ? "收起" : "做法"}
-              </Btn>
+            <div className="mt-auto pt-3">
               {qty > 0 ? (
-                  <motion.span
-                    key="stepper"
-                    initial={{ scale: 0.8 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    transition={{ type: "spring", stiffness: 460, damping: 26 }}
+                <motion.div
+                  key="stepper"
+                  initial={{ scale: 0.9 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  transition={{ type: "spring", stiffness: 460, damping: 26 }}
+                  className="flex items-center justify-between gap-1 rounded-full bg-soft p-1"
+                >
+                  <Btn
+                    variant="outline"
+                    ariaLabel={`${name}少一份`}
+                    onClick={() => onQty(qty - 1)}
+                    className="size-11 shrink-0 text-lg"
                   >
-                    <Stepper qty={qty} name={name} onChange={onQty} />
-                  </motion.span>
-                ) : (
-                  <motion.span
-                    key="add"
-                    initial={{ scale: 0.8 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    transition={{ type: "spring", stiffness: 460, damping: 26 }}
+                    −
+                  </Btn>
+                  <span className="text-base font-extrabold">已点 {qty}</span>
+                  <Btn
+                    ariaLabel={`${name}多一份`}
+                    onClick={() => onQty(Math.min(9, qty + 1))}
+                    className="size-11 shrink-0 text-lg"
                   >
-                    <Btn ariaLabel={`点${name}`} onClick={onAdd} className="min-h-11 px-5 py-2 text-base">
-                      ＋ 点它
-                    </Btn>
-                  </motion.span>
-                )}
+                    ＋
+                  </Btn>
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="add"
+                  initial={{ scale: 0.9 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  transition={{ type: "spring", stiffness: 460, damping: 26 }}
+                >
+                  <Btn ariaLabel={`点${name}`} onClick={onAdd} className="min-h-12 w-full py-2.5 text-base">
+                    ＋ 点它
+                  </Btn>
+                </motion.div>
+              )}
             </div>
           </div>
         </div>
@@ -1400,6 +1945,7 @@ function DishCard({
 
 function OrderTab({
   data,
+  members,
   pending,
   cart,
   addToCart,
@@ -1408,6 +1954,7 @@ function OrderTab({
   setNotice,
 }: {
   data: State;
+  members: Member[];
   pending: Order[];
   cart: CartItem[];
   addToCart: (item: Omit<CartItem, "qty" | "note">) => void;
@@ -1421,10 +1968,6 @@ function OrderTab({
   const [openKey, setOpenKey] = useState<string | null>(null);
   const reduce = useReducedMotion();
 
-  /* Hero 滚动视差：真正滚动的是外壳根容器 [data-generated-space-root]，window 不滚，
-     旧写法绑 window 的 useScroll 在空间里纹丝不动，视差从来没生效过。
-     改成自己监听根容器的 scroll 事件驱动 MotionValue（找不到容器时回退 window，
-     Cloudflare 版是普通页面滚动）。 */
   const scrollY = useMotionValue(0);
   useEffect(() => {
     const root = document.querySelector<HTMLElement>("[data-generated-space-root]");
@@ -1449,6 +1992,7 @@ function OrderTab({
   const recommended = CATALOG.filter(
     (c) => !homeNames.has(c.name) && cat !== "收藏" && match(c.name, c.category, c.ingredients),
   );
+  const groups = groupByOwner(home, members);
   const todayPending = pending.filter((o) => o.mealDate === dateStr(new Date()));
 
   const pickRandom = () => {
@@ -1473,18 +2017,16 @@ function OrderTab({
 
   return (
     <div>
-      {/* Hero：Aceternity 极光 + React Bits 拆字标题 + 磁吸按钮 */}
       <motion.div
         style={reduce ? undefined : { scale: heroScale, y: heroY, opacity: heroOpacity }}
         className="mt-4"
       >
         <AuroraBackground className="rounded-[28px] bg-gradient-to-br from-[#8b5cf6] via-tomato to-[#4c1d95] shadow-[0_24px_44px_-18px_rgba(108,43,217,0.75)]">
-          {/* GSAP 视差大字 + three 3D 小碗，纯装饰不挡操作 */}
           <ParallaxLayer className="absolute -right-3 -top-8 select-none text-[150px] font-extrabold leading-none text-white/10">
             饭
           </ParallaxLayer>
           <HeroBowl className="absolute -right-5 top-7 size-40" />
-          <div className="relative px-5 py-6 text-white">
+          <div className="relative px-5 py-5 text-white">
             <motion.p
               initial={reduce ? false : { y: 12 }}
               animate={{ opacity: 1, y: 0 }}
@@ -1539,7 +2081,6 @@ function OrderTab({
         </Reveal>
       )}
 
-      {/* 搜索和分类吸顶：菜单往下翻时随时能搜、能换分类 */}
       <div className="sticky top-[env(safe-area-inset-top)] z-20 -mx-4 mt-5 bg-cream/95 px-4 pb-2 pt-2 backdrop-blur">
         <div className="relative">
           <span aria-hidden className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-lg text-dim">
@@ -1574,11 +2115,11 @@ function OrderTab({
         />
       </div>
 
-      {home.length > 0 && (
-        <>
-          <SectionHead title="我家菜谱" sub={`${home.length} 道`} />
+      {groups.map((g) => (
+        <Fragment key={g.key}>
+          <SectionHead title={g.title} sub={`${g.list.length} 道`} />
           <ul className="mt-4 grid grid-cols-2 items-stretch gap-3">
-            {home.map((d, i) => {
+            {g.list.map((d, i) => {
               const key = `dish-${d.id}`;
               return (
                 <li key={key} className="h-full">
@@ -1592,7 +2133,7 @@ function OrderTab({
                     steps={d.steps}
                     image={dishImage(d.image, d.name)}
                     extraMeta={[
-                      d.owner ? `${d.owner}的` : "",
+                      g.key === "rest" && d.owner ? `${d.owner}的` : "",
                       d.timesOrdered > 0 ? `点过${d.timesOrdered}次` : "",
                       d.favorite ? "收藏" : "",
                     ]
@@ -1608,8 +2149,8 @@ function OrderTab({
               );
             })}
           </ul>
-        </>
-      )}
+        </Fragment>
+      ))}
 
       {recommended.length > 0 && (
         <>
@@ -1682,7 +2223,6 @@ function OrderTab({
   );
 }
 
-/* ---------- 待做 ---------- */
 
 function PendingTab({
   orders,
@@ -1953,7 +2493,6 @@ function PendingTab({
   );
 }
 
-/* ---------- 菜谱 ---------- */
 
 type DishForm = {
   id: number | null;
@@ -1964,10 +2503,10 @@ type DishForm = {
   minutes: number;
   spice: number;
   owner: string;
+  ownerId: number | null;
   image: string;
 };
 
-/* 成品图：自己拍一张，压缩后传到 KV；不传就沿用内置图或分类色块。 */
 function DishPhotoPicker({
   form,
   onChange,
@@ -2041,7 +2580,6 @@ function DishPhotoPicker({
   );
 }
 
-/* ---------- AI 菜谱（DeepSeek：思考模式 + 流式 + 看图写菜谱） ---------- */
 
 type ChatMsg =
   | { id: number; role: "user"; text: string; image?: string }
@@ -2057,7 +2595,6 @@ type ChatMsg =
 
 const AI_HINTS = ["来一道下饭菜", "半小时能搞定的汤", "清淡点，少油少盐"];
 
-/* 思考过程折叠区：思考时实时展开，回答完自动收起，想看再点开 */
 function ReasoningBlock({ text, streaming }: { text: string; streaming: boolean }) {
   const [open, setOpen] = useState(streaming);
   const prevStreaming = useRef(streaming);
@@ -2093,13 +2630,17 @@ function AiRecipeSheet({
   open,
   onClose,
   myName,
+  me,
   onPublish,
+  onKeyChanged,
   published,
 }: {
   open: boolean;
   onClose: () => void;
   myName: string;
+  me: SessionUser;
   onPublish: (dish: AiRecipe) => Promise<void>;
+  onKeyChanged: () => void;
   published: string;
 }) {
   const [msgs, setMsgs] = useState<ChatMsg[]>([]);
@@ -2108,15 +2649,38 @@ function AiRecipeSheet({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [publishingName, setPublishingName] = useState("");
+  const [hasKey, setHasKey] = useState(me.hasAiKey);
+  const [keyDraft, setKeyDraft] = useState("");
+  const [savingKey, setSavingKey] = useState(false);
+  const canChat = me.isSiteOwner || hasKey;
   const endRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const nextId = useRef(1);
 
   useEffect(() => {
     if (!open) return;
+    setHasKey(me.hasAiKey);
+    setError("");
     const t = setTimeout(() => endRef.current?.scrollIntoView({ block: "nearest" }), 80);
     return () => clearTimeout(t);
-  }, [open, msgs, busy]);
+  }, [open, msgs, busy, me.hasAiKey]);
+
+  const saveOwnKey = async () => {
+    const key = keyDraft.trim();
+    if (key.length < 8 || savingKey) return;
+    setSavingKey(true);
+    setError("");
+    try {
+      await api.setAiKey({ key });
+      setKeyDraft("");
+      setHasKey(true);
+      onKeyChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "没存上，再试一次。");
+    } finally {
+      setSavingKey(false);
+    }
+  };
 
   const pickPhoto = async (file: File | undefined) => {
     if (!file) return;
@@ -2157,8 +2721,6 @@ function AiRecipeSheet({
     setBusy(true);
     setError("");
     try {
-      /* 按官方多轮拼接：user 原样（可带图）；assistant 回传上一轮的原始 JSON 内容；
-         思考过程（reasoning_content）不带 tools 时不需要回传 */
       const apiMessages: AiMessage[] = history.map((m) => {
         if (m.role === "user") {
           if (m.image) {
@@ -2191,6 +2753,7 @@ function AiRecipeSheet({
       }));
     } catch (e) {
       setMsgs((prev) => prev.filter((m) => m.id !== assistantId));
+      if (e instanceof ApiError && e.code === "need_ai_key") setHasKey(false);
       setError(e instanceof Error ? e.message : "AI 没回应，再试一次。");
     } finally {
       setBusy(false);
@@ -2216,6 +2779,7 @@ function AiRecipeSheet({
       title="AI 菜谱"
       panelClassName="h-[84dvh]"
       footer={
+        canChat ? (
         <div className="pb-3">
           {photo && (
             <div className="mb-2 flex items-center gap-2">
@@ -2279,10 +2843,51 @@ function AiRecipeSheet({
             </Btn>
           </div>
         </div>
+        ) : undefined
       }
     >
       <div className="space-y-4">
-        {msgs.length === 0 && (
+        {!canChat && (
+          <>
+            <p className="text-base font-medium leading-relaxed text-dim">
+              AI 菜谱用的是站长部署的 DeepSeek 额度，只给站长本人用。想用 AI，填你自己的 DeepSeek API Key
+              （花你自己的额度）；不填就不用 AI，其他功能照常用。
+            </p>
+            <div>
+              <label htmlFor="ai-own-key" className="mb-1.5 block text-base font-bold">
+                我的 DeepSeek API Key
+              </label>
+              <input
+                id="ai-own-key"
+                name="ai-own-key"
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                value={keyDraft}
+                onChange={(e) => setKeyDraft(e.target.value)}
+                placeholder="sk-… 粘贴你自己的 Key"
+                maxLength={200}
+                className={inputCls}
+              />
+            </div>
+            {error && (
+              <p role="alert" className="text-base font-medium text-tomato-deep">
+                {error}
+              </p>
+            )}
+            <Btn
+              disabled={keyDraft.trim().length < 8 || savingKey}
+              onClick={() => void saveOwnKey()}
+              className="min-h-13 w-full py-3 text-base font-extrabold"
+            >
+              {savingKey ? "保存中…" : "保存，开始用 AI"}
+            </Btn>
+            <p className="text-xs font-medium text-dim">
+              Key 加密存在本站数据库里，只用来替你调 AI；到 DeepSeek 开放平台就能创建。
+            </p>
+          </>
+        )}
+        {canChat && msgs.length === 0 && (
           <div className="space-y-3">
             <p className="text-base font-medium leading-relaxed text-dim">
               像聊天一样说要吃什么，也可以发一张冰箱、食材或想复刻的菜的照片。AI 会先想一遍再写菜谱，
@@ -2371,7 +2976,7 @@ function AiRecipeSheet({
             </div>
           ),
         )}
-        {error && (
+        {canChat && error && (
           <p role="alert" className="text-base font-medium text-tomato-deep">
             {error}
           </p>
@@ -2384,18 +2989,23 @@ function AiRecipeSheet({
 
 function RecipesTab({
   data,
-  people,
-  myName,
+  members,
+  me,
   setNotice,
+  onKeyChanged,
 }: {
   data: State;
-  people: string[];
-  myName: string;
+  members: Member[];
+  me: SessionUser;
   setNotice: (s: string) => void;
+  onKeyChanged: () => void;
 }) {
   const queryClient = useQueryClient();
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["state"] });
   const fail = () => setNotice("没存上，再试一次。");
+  const people = members.map((m) => m.name);
+  const myName = me.name;
+  const myId = me.id;
   const [form, setForm] = useState<DishForm | null>(null);
   const [formError, setFormError] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
@@ -2415,6 +3025,7 @@ function RecipesTab({
         minutes: f.minutes,
         spice: f.spice,
         owner: f.owner.trim(),
+        ownerId: f.ownerId,
         image: f.image,
       };
       return f.id != null ? await api.updateDish({ id: f.id, ...payload }) : await api.addDish(payload);
@@ -2427,7 +3038,7 @@ function RecipesTab({
     onSettled: invalidate,
   });
   const addCatalog = useMutation({
-    mutationFn: (c: CatalogDish) => api.addDish({ ...c, owner: myName }),
+    mutationFn: (c: CatalogDish) => api.addDish({ ...c, ownerId: myId, owner: myName }),
     onSuccess: (_r, c) => setNotice(`${c.name} 已加入${myName}的菜谱。`),
     onError: fail,
     onSettled: invalidate,
@@ -2443,9 +3054,8 @@ function RecipesTab({
     onError: fail,
     onSettled: invalidate,
   });
-  /* AI 聊出来的菜谱，一键发布到当前用户名下 */
   const publishAi = async (dish: AiRecipe) => {
-    await api.addDish({ ...dish, owner: myName, image: "" });
+    await api.addDish({ ...dish, ownerId: myId, owner: myName, image: "" });
     setAiPublished(dish.name);
     setNotice(`${dish.name} 已发布到${myName}的菜谱。`);
     await invalidate();
@@ -2454,15 +3064,21 @@ function RecipesTab({
   const homeNames = new Set(data.dishes.map((d) => d.name));
   const notYet = CATALOG.filter((c) => !homeNames.has(c.name));
 
-  /* 按人分：名单里的人排前面，没署名的排最后；筛选值「未署名」对应 owner 为空 */
   const ownerRank = (owner: string) => {
     const i = people.indexOf(owner);
     if (i >= 0) return i;
     return owner === "" ? people.length + 1 : people.length;
   };
   const q = query.trim();
+  const matchWho = (d: Dish) => {
+    if (who === "全部") return true;
+    if (who === "未署名") return d.owner === "";
+    const m = members.find((x) => x.name === who);
+    if (m) return belongsTo(d, m);
+    return d.owner === who;
+  };
   const shownDishes = data.dishes
-    .filter((d) => who === "全部" || (who === "未署名" ? d.owner === "" : d.owner === who))
+    .filter(matchWho)
     .filter((d) => q === "" || d.name.includes(q) || d.ingredients.includes(q))
     .slice()
     .sort((a, b) => ownerRank(a.owner) - ownerRank(b.owner));
@@ -2500,6 +3116,7 @@ function RecipesTab({
                 minutes: 20,
                 spice: 0,
                 owner: myName,
+                ownerId: myId,
                 image: "",
               });
             }}
@@ -2638,6 +3255,7 @@ function RecipesTab({
                               minutes: d.minutes,
                               spice: d.spice,
                               owner: d.owner,
+                              ownerId: d.ownerId ?? members.find((m) => m.name === d.owner)?.id ?? null,
                               image: d.image,
                             });
                           }}
@@ -2766,7 +3384,14 @@ function RecipesTab({
                   "未署名",
                 ]}
                 value={form.owner === "" ? "未署名" : form.owner}
-                onChange={(v) => setForm({ ...form, owner: v === "未署名" ? "" : v })}
+                onChange={(v) => {
+                  if (v === "未署名") {
+                    setForm({ ...form, owner: "", ownerId: null });
+                    return;
+                  }
+                  const m = members.find((x) => x.name === v);
+                  setForm({ ...form, owner: v, ownerId: m ? m.id : null });
+                }}
               />
             </div>
             <div>
@@ -2859,14 +3484,15 @@ function RecipesTab({
         open={aiOpen}
         onClose={() => setAiOpen(false)}
         myName={myName}
+        me={me}
         onPublish={publishAi}
+        onKeyChanged={onKeyChanged}
         published={aiPublished}
       />
     </div>
   );
 }
 
-/* ---------- 记录 ---------- */
 
 function HistoryTab({
   data,

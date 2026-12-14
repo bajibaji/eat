@@ -1,17 +1,13 @@
 {
-  // Cloudflare Worker 项目 eat 的部署配置：npx wrangler deploy 直接用这份。
   "name": "eat",
   "main": "worker.js",
   "compatibility_date": "2025-01-01",
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    // 单页应用：任何没匹配到静态文件的路径都回到 index.html
     "not_found_handling": "single-page-application",
-    // 所有请求先过 Worker：未登录时首页要换成登录页，接口要被挡住
     "run_worker_first": true
   },
-  // 菜谱和点单存在 D1（三台手机共用同一份）
   "d1_databases": [
     {
       "binding": "DB",
@@ -19,7 +15,6 @@
       "database_id": "728f0274-8a71-475b-b545-21fd9b769b21"
     }
   ],
-  // 用户自己上传的菜品图存在 KV，按 key 直接返回
   "kv_namespaces": [
     {
       "binding": "IMAGES",

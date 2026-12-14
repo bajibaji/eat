@@ -1,5 +1,3 @@
-// 前端与 Worker 的接口层：POST /actions { action, args }，直接返回结果 JSON。
-// 类型在客户端显式写出，和 worker.js 里的实现一一对应。
 
 export type Category = "荤菜" | "素菜" | "汤" | "主食" | "凉菜";
 export type Meal = "早餐" | "午餐" | "晚餐";
@@ -14,9 +12,9 @@ export type Dish = {
   minutes: number;
   spice: number;
   owner: string;
+  ownerId: number | null;
   favorite: boolean;
   timesOrdered: number;
-  /** 自定义上传的成品图地址；空字符串表示没有，界面回落到内置图或色块 */
   image: string;
 };
 
@@ -46,7 +44,40 @@ export type Order = {
   checkedIngredients: string[];
 };
 
-export type State = { dishes: Dish[]; orders: Order[] };
+export type SessionUser = {
+  id: number;
+  username: string;
+  name: string;
+  isOwner: boolean;
+  isSiteOwner: boolean;
+  hasAiKey: boolean;
+  aiKeyHint: string;
+};
+
+export type FamilyInfo = {
+  id: number;
+  name: string;
+  inviteCode: string;
+  isOwner: boolean;
+};
+
+export type Member = {
+  id: number;
+  name: string;
+  isOwner: boolean;
+  isSiteOwner: boolean;
+  isMe: boolean;
+};
+
+export type Session = { user: SessionUser; family: FamilyInfo | null; members: Member[] };
+
+export type State = {
+  dishes: Dish[];
+  orders: Order[];
+  family: FamilyInfo | null;
+  members: Member[];
+  user: SessionUser;
+};
 
 export type DishInput = {
   name: string;
@@ -55,16 +86,25 @@ export type DishInput = {
   steps: string;
   minutes: number;
   spice: number;
-  owner: string;
+  ownerId?: number | null;
+  owner?: string;
   image?: string;
 };
 
 export type NewDishInput = Omit<DishInput, "image"> & { image?: string };
 
-/* 口令过期或没登录：回到登录页重新进 */
+export class ApiError extends Error {
+  code: string;
+  constructor(message: string, code = "") {
+    super(message);
+    this.name = "ApiError";
+    this.code = code;
+  }
+}
+
 function needLogin(res: Response): boolean {
   if (res.status !== 401) return false;
-  location.reload();
+  window.dispatchEvent(new Event("eat:unauthorized"));
   return true;
 }
 
@@ -74,17 +114,56 @@ async function rpc<T>(action: string, args: unknown = {}): Promise<T> {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ action, args }),
   });
-  if (needLogin(res)) throw new Error("请先输入家庭口令。");
+  if (needLogin(res)) throw new ApiError("登录过期了，重新登录一下。", "need_login");
   const data: unknown = await res.json().catch(() => null);
   if (!res.ok) {
-    const msg =
-      data && typeof data === "object" && typeof (data as { error?: unknown }).error === "string"
-        ? (data as { error: string }).error
-        : `请求失败（${res.status}）`;
-    throw new Error(msg);
+    const rec = data && typeof data === "object" ? (data as { error?: unknown; code?: unknown }) : null;
+    const msg = typeof rec?.error === "string" ? rec.error : `请求失败（${res.status}）`;
+    throw new ApiError(msg, typeof rec?.code === "string" ? rec.code : "");
   }
   return data as T;
 }
+
+async function authPost(path: string, body: unknown): Promise<void> {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (res.ok) return;
+  const data: unknown = await res.json().catch(() => null);
+  const msg =
+    data && typeof data === "object" && typeof (data as { error?: unknown }).error === "string"
+      ? (data as { error: string }).error
+      : `请求失败（${res.status}）`;
+  throw new ApiError(msg);
+}
+
+export type RegisterInput = {
+  username: string;
+  password: string;
+  name: string;
+  familyMode?: "create" | "join";
+  familyName?: string;
+  inviteCode?: string;
+};
+
+export const auth = {
+  me: async (): Promise<{ session: Session | null; needsSetup: boolean }> => {
+    const res = await fetch("/api/me");
+    if (res.status === 401) {
+      const d = (await res.json().catch(() => null)) as { needsSetup?: unknown } | null;
+      return { session: null, needsSetup: Boolean(d?.needsSetup) };
+    }
+    if (!res.ok) throw new Error(`没连上服务器（${res.status}），稍后再试。`);
+    return { session: (await res.json()) as Session, needsSetup: false };
+  },
+  login: (username: string, password: string) => authPost("/api/login", { username, password }),
+  register: (input: RegisterInput) => authPost("/api/register", input),
+  logout: async (): Promise<void> => {
+    await fetch("/api/logout", { method: "POST" });
+  },
+};
 
 export const api = {
   getState: () => rpc<State>("getState"),
@@ -111,12 +190,17 @@ export const api = {
   deleteOrder: (args: { id: number }) => rpc<{ ok: true }>("deleteOrder", args),
   toggleIngredient: (args: { orderId: number; ingredient: string; checked: boolean }) =>
     rpc<{ ok: true }>("toggleIngredient", args),
-  renameOwner: (args: { from: string; to: string }) => rpc<{ ok: true }>("renameOwner", args),
+  updateMe: (args: { name: string }) => rpc<{ ok: true }>("updateMe", args),
+  setAiKey: (args: { key: string }) =>
+    rpc<{ ok: true; hasAiKey: boolean; aiKeyHint: string }>("setAiKey", args),
+  createFamily: (args: { name: string }) => rpc<{ ok: true }>("createFamily", args),
+  joinFamily: (args: { code: string }) => rpc<{ ok: true }>("joinFamily", args),
+  leaveFamily: () => rpc<{ ok: true }>("leaveFamily"),
+  removeMember: (args: { memberId: number }) => rpc<{ ok: true }>("removeMember", args),
+  regenerateInvite: () => rpc<{ ok: true; inviteCode: string }>("regenerateInvite"),
 };
 
-/* ---------- 自定义图片上传 ---------- */
 
-/** 把图片压到最长边 1280、转 webp，三人手机流量友好，传上去也就一两百 KB */
 export async function compressImage(file: File): Promise<Blob> {
   const bitmap = await createImageBitmap(file);
   const max = 1280;
@@ -141,19 +225,18 @@ export async function uploadImage(file: File): Promise<string> {
   const form = new FormData();
   form.append("file", blob, "dish.webp");
   const res = await fetch("/api/upload", { method: "POST", body: form });
-  if (needLogin(res)) throw new Error("请先输入家庭口令。");
+  if (needLogin(res)) throw new ApiError("登录过期了，重新登录一下。", "need_login");
   const data: unknown = await res.json().catch(() => null);
   if (!res.ok || !data || typeof data !== "object" || typeof (data as { url?: unknown }).url !== "string") {
     const msg =
       data && typeof data === "object" && typeof (data as { error?: unknown }).error === "string"
         ? (data as { error: string }).error
         : `上传失败（${res.status}）`;
-    throw new Error(msg);
+    throw new ApiError(msg);
   }
   return (data as { url: string }).url;
 }
 
-/* ---------- AI 生成菜谱（DeepSeek 官方 API：思考模式 + 流式 + 图像理解） ---------- */
 
 export type AiRecipe = {
   name: string;
@@ -174,7 +257,6 @@ export type AiMessage =
 
 export type AiDelta = { reasoning?: string; content?: string };
 
-/** 给 AI 看的图：压到最长边 768 的 webp data URL（官方图像理解支持 webp 的 data URL） */
 export async function imageForAi(file: File): Promise<string> {
   const bitmap = await createImageBitmap(file);
   const max = 768;
@@ -212,11 +294,6 @@ function extractAiJson(text: string): { reply?: unknown; dish?: unknown } | null
   return j && typeof j === "object" ? (j as { reply?: unknown; dish?: unknown }) : null;
 }
 
-/**
- * 流式调用 /api/ai-recipe（Worker 透传上游 SSE）：
- * - reasoning_content → onDelta({ reasoning }) 实时显示思考过程；
- * - content → onDelta({ content })，结束后是完整 JSON（reply + dish）。
- */
 export async function aiRecipe(
   messages: AiMessage[],
   onDelta?: (d: AiDelta) => void,
@@ -226,14 +303,12 @@ export async function aiRecipe(
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ messages }),
   });
-  if (needLogin(res)) throw new Error("请先输入家庭口令。");
+  if (needLogin(res)) throw new ApiError("登录过期了，重新登录一下。", "need_login");
   if (!res.ok) {
     const data: unknown = await res.json().catch(() => null);
-    const msg =
-      data && typeof data === "object" && typeof (data as { error?: unknown }).error === "string"
-        ? (data as { error: string }).error
-        : `生成失败（${res.status}）`;
-    throw new Error(msg);
+    const rec = data && typeof data === "object" ? (data as { error?: unknown; code?: unknown }) : null;
+    const msg = typeof rec?.error === "string" ? rec.error : `生成失败（${res.status}）`;
+    throw new ApiError(msg, typeof rec?.code === "string" ? rec.code : "");
   }
   const reader = res.body?.getReader();
   if (!reader) throw new Error("AI 没有返回内容，再试一次。");

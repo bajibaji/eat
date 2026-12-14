@@ -1,13 +1,3 @@
-// 家庭点餐 · Cloudflare 部署入口（Worker 名：eat）
-// - 静态成品在 public/，普通访问直接发静态文件。
-// - /actions 是数据接口：菜谱、点单存在 D1（绑定名 DB），三台手机看到同一份。
-// - /api/upload 收用户上传的菜品图，压缩后的 webp 存 KV（绑定名 IMAGES），
-//   /api/img/<key> 直接返回图片，带长缓存。
-// - /api/ai-recipe 调 DeepSeek 生成/修改菜谱，密钥放 Cloudflare 的 DEEPSEEK_API_KEY。
-// - /api/feedback 是许愿接口：应用里填好愿望点「提交愿望」就 POST 到这里，
-//   本 Worker 用密钥 GITHUB_TOKEN 调 GitHub API，在 bajibaji/eat 自动建分支、
-//   把愿望写成 feedback/ 下的一个文件、再开一个 PR，提交人不用跳 GitHub 页面。
-
 const GH_OWNER = "bajibaji";
 const GH_REPO = "eat";
 const GH_BASE = "main";
@@ -30,18 +20,16 @@ function json(data, status = 200) {
   });
 }
 
-/* 本地开发（wrangler dev --local）读不到 Cloudflare 上的密钥，提示里说清楚该怎么办 */
 function isLocalRequest(request) {
   const h = new URL(request.url).hostname;
   return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]";
 }
 
-/* ---------- 家庭口令（外人不登录进不来） ---------- */
-
-/* 只在 Cloudflare 设置 FAMILY_PIN 后生效；没设时不锁，方便首次部署自测。
-   cookie 是「时间戳.HMAC 签名」，30 天有效，改口令后旧 cookie 全部失效。 */
-const AUTH_COOKIE = "eat_pass";
-const AUTH_DAYS = 30;
+const SESSION_COOKIE = "eat_session";
+const SESSION_DAYS = 30;
+const PBKDF2_ITERATIONS = 100000;
+const INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const USERNAME_RE = /^[\w一-龥]{2,20}$/u;
 
 function parseCookies(header) {
   const out = {};
@@ -59,16 +47,18 @@ function parseCookies(header) {
   return out;
 }
 
-async function hmac(secret, data) {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data));
-  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+function bytesToHex(bytes) {
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function hexToBytes(hex) {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+function randomHex(n) {
+  return bytesToHex(crypto.getRandomValues(new Uint8Array(n)));
 }
 
 function safeEqual(a, b) {
@@ -78,134 +68,305 @@ function safeEqual(a, b) {
   return diff === 0;
 }
 
-function authSecret(env) {
-  return env.AUTH_SECRET || env.FAMILY_PIN || "";
+async function sha256Hex(s) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return bytesToHex(new Uint8Array(buf));
 }
 
-async function isAuthed(request, env) {
-  if (!env.FAMILY_PIN) return true;
-  const raw = parseCookies(request.headers.get("cookie"))[AUTH_COOKIE];
-  if (!raw) return false;
-  const dot = raw.indexOf(".");
-  if (dot < 0) return false;
-  const ts = raw.slice(0, dot);
-  const sig = raw.slice(dot + 1);
-  const age = Date.now() - Number(ts);
-  if (!Number.isFinite(age) || age < 0 || age > AUTH_DAYS * 86400000) return false;
-  return safeEqual(sig, await hmac(authSecret(env), `eat:${ts}`));
+async function pbkdf2Hex(password, saltHex, iterations) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt: hexToBytes(saltHex), iterations, hash: "SHA-256" },
+    key,
+    256,
+  );
+  return bytesToHex(new Uint8Array(bits));
+}
+
+async function makePasswordHash(password) {
+  const salt = randomHex(16);
+  return `pbkdf2$${PBKDF2_ITERATIONS}$${salt}$${await pbkdf2Hex(password, salt, PBKDF2_ITERATIONS)}`;
+}
+
+async function verifyPassword(password, stored) {
+  const parts = String(stored || "").split("$");
+  if (parts.length !== 4 || parts[0] !== "pbkdf2") return false;
+  const iterations = Number.parseInt(parts[1], 10) || PBKDF2_ITERATIONS;
+  const got = await pbkdf2Hex(password, parts[2], iterations);
+  return safeEqual(got, parts[3]);
+}
+
+function authSecret(env) {
+  return env.AUTH_SECRET || env.FAMILY_PIN || "eat-default-secret";
+}
+
+async function aiCryptoKey(env) {
+  const raw = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`eat-ai-key:${authSecret(env)}`));
+  return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+async function encryptAiKey(env, plain) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await aiCryptoKey(env);
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(plain));
+  return `${bytesToHex(iv)}.${bytesToHex(new Uint8Array(ct))}`;
+}
+
+async function decryptAiKey(env, enc) {
+  try {
+    const [ivHex, ctHex] = String(enc || "").split(".");
+    if (!ivHex || !ctHex) return "";
+    const key = await aiCryptoKey(env);
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: hexToBytes(ivHex) }, key, hexToBytes(ctHex));
+    return new TextDecoder().decode(plain);
+  } catch {
+    return "";
+  }
+}
+
+async function createSession(env, userId) {
+  const token = randomHex(32);
+  const now = Date.now();
+  await env.DB.prepare("INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?,?,?,?)")
+    .bind(await sha256Hex(token), userId, now + SESSION_DAYS * 86400000, now)
+    .run();
+  return token;
+}
+
+function cookieHeader(value, maxAge) {
+  return `${SESSION_COOKIE}=${value}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`;
+}
+
+async function getSessionUser(request, env) {
+  const token = parseCookies(request.headers.get("cookie"))[SESSION_COOKIE];
+  if (!token || !/^[0-9a-f]{64}$/.test(token)) return null;
+  const row = await env.DB.prepare(
+    "SELECT u.id, u.username, u.display_name, u.family_id, u.is_owner, u.is_site_owner, u.ai_key_enc FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?",
+  )
+    .bind(await sha256Hex(token), Date.now())
+    .first();
+  if (!row) return null;
+  return {
+    id: row.id,
+    username: row.username,
+    name: row.display_name,
+    familyId: row.family_id,
+    isOwner: row.is_owner === 1,
+    isSiteOwner: row.is_site_owner === 1,
+    aiKeyEnc: row.ai_key_enc || "",
+  };
+}
+
+function makeInviteCode() {
+  let s = "";
+  for (const b of crypto.getRandomValues(new Uint8Array(6))) s += INVITE_ALPHABET[b % INVITE_ALPHABET.length];
+  return s;
+}
+
+async function genInviteCode(env) {
+  for (let i = 0; i < 6; i++) {
+    const code = makeInviteCode();
+    const hit = await env.DB.prepare("SELECT id FROM families WHERE invite_code = ?").bind(code).first();
+    if (!hit) return code;
+  }
+  return `${makeInviteCode()}${makeInviteCode()}`.slice(0, 8);
+}
+
+async function aiKeyHint(env, enc) {
+  const key = await decryptAiKey(env, enc);
+  if (!key) return "";
+  return key.length > 8 ? `…${key.slice(-4)}` : "";
+}
+
+async function sessionPayload(env, user) {
+  let family = null;
+  let members = [];
+  if (user.familyId != null) {
+    const [f, m] = await env.DB.batch([
+      env.DB.prepare("SELECT id, name, invite_code FROM families WHERE id = ?").bind(user.familyId),
+      env.DB.prepare(
+        "SELECT id, display_name, is_owner, is_site_owner FROM users WHERE family_id = ? ORDER BY is_owner DESC, is_site_owner DESC, id ASC",
+      ).bind(user.familyId),
+    ]);
+    const fr = f.results?.[0];
+    if (fr) family = { id: fr.id, name: fr.name, inviteCode: fr.invite_code, isOwner: user.isOwner };
+    members = (m.results ?? []).map((r) => ({
+      id: r.id,
+      name: r.display_name,
+      isOwner: r.is_owner === 1,
+      isSiteOwner: r.is_site_owner === 1,
+      isMe: r.id === user.id,
+    }));
+  }
+  return {
+    user: {
+      id: user.id,
+      username: user.username,
+      name: user.name,
+      isOwner: user.isOwner,
+      isSiteOwner: user.isSiteOwner,
+      hasAiKey: Boolean(user.aiKeyEnc),
+      aiKeyHint: user.aiKeyEnc ? await aiKeyHint(env, user.aiKeyEnc) : "",
+    },
+    family,
+    members,
+  };
+}
+
+async function readJsonBody(request) {
+  try {
+    const body = await request.json();
+    return body && typeof body === "object" ? body : null;
+  } catch {
+    return null;
+  }
+}
+
+async function handleRegister(request, env) {
+  if (request.method !== "POST") return json({ error: "这个接口只收 POST。" }, 405);
+  const body = await readJsonBody(request);
+  if (!body) return json({ error: "提交内容不对。" }, 400);
+
+  const username = typeof body.username === "string" ? body.username.trim() : "";
+  if (!USERNAME_RE.test(username)) {
+    return json({ error: "用户名要 2 到 20 位，用中文、字母、数字或下划线。" }, 400);
+  }
+  const password = typeof body.password === "string" ? body.password : "";
+  if (password.length < 6 || password.length > 100) {
+    return json({ error: "密码至少 6 位。" }, 400);
+  }
+  const name = text(body.name, 12);
+  if (!name) return json({ error: "写一下家里怎么称呼你，比如：佳哥。" }, 400);
+
+  const taken = await env.DB.prepare("SELECT id FROM users WHERE username = ?").bind(username).first();
+  if (taken) return json({ error: "这个用户名已经有人用了，换一个。" }, 409);
+
+  const countRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first();
+  const first = (countRow?.n ?? 0) === 0;
+
+  let familyId = null;
+  let isOwner = 0;
+  let isSiteOwner = 0;
+  if (first) {
+    const famName = text(body.familyName, 20) || `${name}的家`;
+    const row = await env.DB.prepare("INSERT INTO families (name, invite_code, created_at) VALUES (?,?,?)")
+      .bind(famName, await genInviteCode(env), Date.now())
+      .run();
+    familyId = row.meta.last_row_id;
+    isOwner = 1;
+    isSiteOwner = 1;
+  } else if (body.familyMode === "create") {
+    const famName = text(body.familyName, 20);
+    if (!famName) return json({ error: "给新家庭起个名字。" }, 400);
+    const row = await env.DB.prepare("INSERT INTO families (name, invite_code, created_at) VALUES (?,?,?)")
+      .bind(famName, await genInviteCode(env), Date.now())
+      .run();
+    familyId = row.meta.last_row_id;
+    isOwner = 1;
+  } else if (body.familyMode === "join") {
+    const code = text(body.inviteCode, 12).toUpperCase();
+    if (!code) return json({ error: "填一下家庭码。" }, 400);
+    const fam = await env.DB.prepare("SELECT id FROM families WHERE invite_code = ?").bind(code).first();
+    if (!fam) return json({ error: "家庭码不对，检查一下再试。" }, 400);
+    familyId = fam.id;
+  } else {
+    return json({ error: "选一下：创建新家庭，还是加入已有家庭。" }, 400);
+  }
+
+  const passwordHash = await makePasswordHash(password);
+  let userId;
+  try {
+    const row = await env.DB.prepare(
+      "INSERT INTO users (username, display_name, password_hash, family_id, is_owner, is_site_owner, ai_key_enc, created_at) VALUES (?,?,?,?,?,?,'',?)",
+    )
+      .bind(username, name, passwordHash, familyId, isOwner, isSiteOwner, Date.now())
+      .run();
+    userId = row.meta.last_row_id;
+  } catch (e) {
+    if (String(e?.message ?? e).includes("UNIQUE")) {
+      return json({ error: "这个用户名已经有人用了，换一个。" }, 409);
+    }
+    throw e;
+  }
+
+  if (first && familyId != null) {
+    await env.DB.batch([
+      env.DB.prepare("UPDATE dishes SET family_id = ? WHERE family_id = 0").bind(familyId),
+      env.DB.prepare("UPDATE orders SET family_id = ? WHERE family_id = 0").bind(familyId),
+    ]);
+  }
+
+  const token = await createSession(env, userId);
+  return new Response(JSON.stringify({ ok: true }), {
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "set-cookie": cookieHeader(token, SESSION_DAYS * 86400),
+    },
+  });
+}
+
+async function handleLogin(request, env) {
+  if (request.method !== "POST") return json({ error: "这个接口只收 POST。" }, 405);
+  const body = await readJsonBody(request);
+  if (!body) return json({ error: "提交内容不对。" }, 400);
+  const username = typeof body.username === "string" ? body.username.trim() : "";
+  const password = typeof body.password === "string" ? body.password : "";
+  const row = username
+    ? await env.DB.prepare("SELECT id, password_hash FROM users WHERE username = ?").bind(username).first()
+    : null;
+  const ok = row ? await verifyPassword(password, row.password_hash) : false;
+  if (!ok) {
+    await new Promise((r) => setTimeout(r, 500));
+    return json({ error: "用户名或密码不对。" }, 401);
+  }
+  const token = await createSession(env, row.id);
+  return new Response(JSON.stringify({ ok: true }), {
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "set-cookie": cookieHeader(token, SESSION_DAYS * 86400),
+    },
+  });
+}
+
+async function handleLogout(request, env) {
+  const token = parseCookies(request.headers.get("cookie"))[SESSION_COOKIE];
+  if (token && /^[0-9a-f]{64}$/.test(token)) {
+    await env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(await sha256Hex(token)).run();
+  }
+  return new Response(JSON.stringify({ ok: true }), {
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "set-cookie": cookieHeader("", 0),
+    },
+  });
+}
+
+async function handleMe(request, env) {
+  const user = await getSessionUser(request, env);
+  if (!user) {
+    const countRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first();
+    return json({ error: "先登录。", needsSetup: (countRow?.n ?? 0) === 0 }, 401);
+  }
+  return json(await sessionPayload(env, user));
 }
 
 function isStaticAsset(pathname) {
   return (
     pathname.startsWith("/assets/") ||
     pathname.startsWith("/dishes/") ||
-    /\.(?:js|mjs|css|jpg|jpeg|png|webp|svg|ico|txt|map)$/i.test(pathname)
+    /\.(?:js|mjs|css|html|jpg|jpeg|png|webp|svg|ico|txt|map)$/i.test(pathname)
   );
 }
 
-function loginPage() {
-  const html = `<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<meta name="color-scheme" content="light dark" />
-<title>家庭点餐</title>
-<style>
-  :root { color-scheme: light dark; --bg:#f4f0fc; --card:#fff; --ink:#241533; --dim:#7d6f9e; --line:#ddd0f5; --purple:#6c2bd9; --soft:#ece4fa; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#160b26; --card:#241538; --ink:#f2ecff; --dim:#ab9ccb; --line:#402a63; --purple:#a678ff; --soft:#2e1c47; } }
-  * { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; }
-  body { display: grid; place-items: center; padding: 24px; background: radial-gradient(circle at 50% 0%, var(--soft), var(--bg) 62%); color: var(--ink); font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif; }
-  main { width: 100%; max-width: 390px; background: var(--card); border-radius: 28px; padding: 28px 24px; box-shadow: 0 24px 60px -28px rgba(30,16,54,.55); border: 1px solid var(--line); }
-  .badge { display: inline-grid; place-items: center; width: 56px; height: 56px; border-radius: 20px; background: var(--purple); color: #fff; font-size: 28px; font-weight: 800; margin-bottom: 16px; }
-  h1 { margin: 0 0 6px; font-size: 30px; letter-spacing: -.02em; }
-  p { margin: 0 0 20px; color: var(--dim); font-size: 16px; line-height: 1.55; }
-  label { display: block; font-size: 16px; font-weight: 700; margin-bottom: 8px; }
-  input { width: 100%; min-height: 52px; padding: 0 16px; border-radius: 16px; border: 1px solid var(--line); background: var(--soft); color: var(--ink); font-size: 20px; letter-spacing: .18em; outline: none; }
-  input:focus { border-color: var(--purple); box-shadow: 0 0 0 3px color-mix(in srgb, var(--purple) 22%, transparent); }
-  button { width: 100%; min-height: 52px; margin-top: 14px; border: 0; border-radius: 999px; background: var(--purple); color: #fff; font-size: 18px; font-weight: 800; cursor: pointer; }
-  button:disabled { opacity: .55; }
-  .err { min-height: 24px; margin: 12px 0 0; color: #d92b1c; font-size: 15px; font-weight: 600; }
-  @media (prefers-color-scheme: dark) { .err { color: #ff8a7a; } }
-</style>
-</head>
-<body>
-<main>
-  <div class="badge" aria-hidden>饭</div>
-  <h1>家庭点餐</h1>
-  <p>这站只给自家人用。输入家里的口令，这台设备 30 天内不用再输。</p>
-  <form id="f">
-    <label for="pin">家庭口令</label>
-    <input id="pin" inputmode="numeric" autocomplete="current-password" placeholder="••••••" required autofocus />
-    <button id="go">进门</button>
-    <p class="err" id="err" role="alert"></p>
-  </form>
-</main>
-<script>
-  var f = document.getElementById("f"), pin = document.getElementById("pin"), err = document.getElementById("err"), go = document.getElementById("go");
-  f.addEventListener("submit", async function (e) {
-    e.preventDefault();
-    err.textContent = "";
-    go.disabled = true;
-    try {
-      var r = await fetch("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pin: pin.value }) });
-      if (r.ok) { location.reload(); return; }
-      var d = await r.json().catch(function () { return {}; });
-      err.textContent = d.error || "口令不对，再试一次。";
-      pin.select();
-    } catch (e2) {
-      err.textContent = "没连上，检查网络再试。";
-    } finally {
-      go.disabled = false;
-    }
-  });
-</script>
-</body>
-</html>`;
-  return new Response(html, {
-    status: 401,
-    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
-  });
-}
-
-async function handleLogin(request, env) {
-  if (request.method !== "POST") return json({ error: "这个接口只收 POST。" }, 405);
-  if (!env.FAMILY_PIN) return json({ error: "还没设置家庭口令，先让管理员在 Cloudflare 配 FAMILY_PIN。" }, 503);
-  let body;
-  try {
-    body = await request.json();
-  } catch {
-    return json({ error: "提交内容不对。" }, 400);
-  }
-  const pin = typeof body?.pin === "string" ? body.pin.trim() : "";
-  if (!safeEqual(pin, env.FAMILY_PIN)) {
-    // 慢一点，挡住连续猜口令
-    await new Promise((r) => setTimeout(r, 500));
-    return json({ error: "口令不对，再试一次。" }, 401);
-  }
-  const ts = String(Date.now());
-  const sig = await hmac(authSecret(env), `eat:${ts}`);
-  return new Response(JSON.stringify({ ok: true }), {
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
-      "set-cookie": `${AUTH_COOKIE}=${ts}.${sig}; Path=/; Max-Age=${AUTH_DAYS * 86400}; HttpOnly; Secure; SameSite=Lax`,
-    },
-  });
-}
-
-function logout() {
-  return new Response(JSON.stringify({ ok: true }), {
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
-      "set-cookie": `${AUTH_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`,
-    },
-  });
-}
-
-/* ---------- 参数校验 ---------- */
 
 function text(v, max) {
   return typeof v === "string" ? v.trim().slice(0, max) : "";
@@ -225,8 +386,6 @@ function dishFields(args) {
     steps: text(args?.steps, 1500),
     minutes: intIn(args?.minutes, 1, 600, 20),
     spice: intIn(args?.spice, 0, 3, 0),
-    owner: text(args?.owner, 12),
-    // undefined = 这次没动图片；"" = 明确清空；/api/img/… = 用新上传的图
     image:
       typeof args?.image === "string"
         ? /^\/api\/img\/[0-9a-z/-]+$/.test(args.image)
@@ -236,14 +395,44 @@ function dishFields(args) {
   };
 }
 
-/* ---------- 数据接口 ---------- */
+async function resolveOwner(env, user, args) {
+  if (args?.ownerId === null) return { id: null, name: "" };
+  const oid = Number(args?.ownerId);
+  if (Number.isInteger(oid) && oid > 0) {
+    const m = await env.DB.prepare("SELECT id, display_name FROM users WHERE id = ? AND family_id = ?")
+      .bind(oid, user.familyId)
+      .first();
+    if (m) return { id: m.id, name: m.display_name };
+  }
+  const ownerName = text(args?.owner, 12);
+  if (ownerName) {
+    const m = await env.DB.prepare(
+      "SELECT id, display_name FROM users WHERE display_name = ? AND family_id = ? ORDER BY id LIMIT 1",
+    )
+      .bind(ownerName, user.familyId)
+      .first();
+    if (m) return { id: m.id, name: m.display_name };
+    return { id: null, name: ownerName };
+  }
+  if (args?.owner === "") return { id: null, name: "" };
+  return { id: user.id, name: user.name };
+}
 
-async function getState(env) {
+
+async function getState(env, _args, user) {
+  const base = await sessionPayload(env, user);
+  if (user.familyId == null) return { dishes: [], orders: [], ...base };
+
+  const fid = user.familyId;
   const [d, o, i, c] = await env.DB.batch([
-    env.DB.prepare("SELECT * FROM dishes ORDER BY favorite DESC, id ASC"),
-    env.DB.prepare("SELECT * FROM orders ORDER BY id DESC LIMIT 100"),
-    env.DB.prepare("SELECT * FROM order_items ORDER BY id ASC"),
-    env.DB.prepare("SELECT * FROM ingredient_checks"),
+    env.DB.prepare("SELECT * FROM dishes WHERE family_id = ? ORDER BY favorite DESC, id ASC").bind(fid),
+    env.DB.prepare("SELECT * FROM orders WHERE family_id = ? ORDER BY id DESC LIMIT 100").bind(fid),
+    env.DB.prepare(
+      "SELECT oi.* FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE o.family_id = ? ORDER BY oi.id ASC",
+    ).bind(fid),
+    env.DB.prepare(
+      "SELECT ic.* FROM ingredient_checks ic JOIN orders o ON o.id = ic.order_id WHERE o.family_id = ?",
+    ).bind(fid),
   ]);
   const dishRows = d.results ?? [];
   const orderRows = o.results ?? [];
@@ -293,6 +482,7 @@ async function getState(env) {
       minutes: r.minutes,
       spice: r.spice,
       owner: r.owner,
+      ownerId: r.owner_id ?? null,
       favorite: r.favorite === 1,
       timesOrdered: times.get(r.id) ?? 0,
       image: r.image ?? "",
@@ -309,76 +499,115 @@ async function getState(env) {
       items: itemsByOrder.get(r.id) ?? [],
       checkedIngredients: checksByOrder.get(r.id) ?? [],
     })),
+    ...base,
   };
 }
 
-async function addDish(env, args) {
+async function addDish(env, args, user) {
   const f = dishFields(args);
+  const owner = await resolveOwner(env, user, args);
   const row = await env.DB.prepare(
-    "INSERT INTO dishes (name, category, ingredients, steps, minutes, spice, owner, favorite, image, created_at) VALUES (?,?,?,?,?,?,?,0,?,?)",
+    "INSERT INTO dishes (name, category, ingredients, steps, minutes, spice, owner, owner_id, favorite, image, created_at, family_id) VALUES (?,?,?,?,?,?,?,?,0,?,?,?)",
   )
-    .bind(f.name, f.category, f.ingredients, f.steps, f.minutes, f.spice, f.owner, f.image ?? "", Date.now())
+    .bind(
+      f.name,
+      f.category,
+      f.ingredients,
+      f.steps,
+      f.minutes,
+      f.spice,
+      owner.name,
+      owner.id,
+      f.image ?? "",
+      Date.now(),
+      user.familyId,
+    )
     .run();
   return { id: row.meta.last_row_id };
 }
 
-async function updateDish(env, args) {
+async function updateDish(env, args, user) {
   const id = intIn(args?.id, 1, Number.MAX_SAFE_INTEGER, 0);
   if (!id) throw new HttpError(400, "找不到这道菜。");
   const f = dishFields(args);
-  const exists = await env.DB.prepare("SELECT image FROM dishes WHERE id = ?").bind(id).first();
+  const exists = await env.DB.prepare("SELECT image FROM dishes WHERE id = ? AND family_id = ?")
+    .bind(id, user.familyId)
+    .first();
   if (!exists) throw new HttpError(404, "这道菜已经不在了。");
-  // 没传新图就保留原来的图；传了空字符串才是明确清空
+  const owner = await resolveOwner(env, user, args);
   const image = f.image === undefined ? exists.image || "" : f.image;
   await env.DB.prepare(
-    "UPDATE dishes SET name=?, category=?, ingredients=?, steps=?, minutes=?, spice=?, owner=?, image=? WHERE id=?",
+    "UPDATE dishes SET name=?, category=?, ingredients=?, steps=?, minutes=?, spice=?, owner=?, owner_id=?, image=? WHERE id=? AND family_id=?",
   )
-    .bind(f.name, f.category, f.ingredients, f.steps, f.minutes, f.spice, f.owner, image, id)
+    .bind(f.name, f.category, f.ingredients, f.steps, f.minutes, f.spice, owner.name, owner.id, image, id, user.familyId)
     .run();
   return { ok: true };
 }
 
-async function deleteDish(env, args) {
+async function deleteDish(env, args, user) {
   const id = intIn(args?.id, 1, Number.MAX_SAFE_INTEGER, 0);
   if (!id) throw new HttpError(400, "找不到这道菜。");
-  await env.DB.prepare("DELETE FROM dishes WHERE id = ?").bind(id).run();
+  await env.DB.prepare("DELETE FROM dishes WHERE id = ? AND family_id = ?").bind(id, user.familyId).run();
   return { ok: true };
 }
 
-async function toggleFavorite(env, args) {
+async function toggleFavorite(env, args, user) {
   const id = intIn(args?.id, 1, Number.MAX_SAFE_INTEGER, 0);
   if (!id) throw new HttpError(400, "找不到这道菜。");
-  await env.DB.prepare("UPDATE dishes SET favorite = ? WHERE id = ?")
-    .bind(args?.favorite ? 1 : 0, id)
+  await env.DB.prepare("UPDATE dishes SET favorite = ? WHERE id = ? AND family_id = ?")
+    .bind(args?.favorite ? 1 : 0, id, user.familyId)
     .run();
   return { ok: true };
 }
 
-async function placeOrder(env, args) {
+async function placeOrder(env, args, user) {
   const mealDate = text(args?.mealDate, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(mealDate)) throw new HttpError(400, "日期不对。");
   const meal = MEALS.includes(args?.meal) ? args.meal : "晚餐";
-  const orderedBy = text(args?.orderedBy, 12);
-  if (!orderedBy) throw new HttpError(400, "先选你是谁。");
+  const orderedBy = user.name;
   const note = text(args?.note, 200);
   const rawItems = Array.isArray(args?.items) ? args.items.slice(0, 20) : [];
   if (rawItems.length === 0) throw new HttpError(400, "至少点一道菜。");
 
   const resolved = [];
   for (const it of rawItems) {
-    const dishName = text(it?.dishName, 30);
+    let dishName = text(it?.dishName, 30);
+    let dishId = null;
+    if (Number.isInteger(it?.dishId)) {
+      const drow = await env.DB.prepare("SELECT id, name FROM dishes WHERE id = ? AND family_id = ?")
+        .bind(it.dishId, user.familyId)
+        .first();
+      if (drow) {
+        dishId = drow.id;
+        if (!dishName) dishName = drow.name;
+      }
+    }
     if (!dishName) continue;
-    let dishId = Number.isInteger(it?.dishId) ? it.dishId : null;
     if (dishId == null && it?.newDish) {
-      const nf = dishFields({ ...it.newDish, owner: it.newDish.owner || orderedBy });
-      const existing = await env.DB.prepare("SELECT id FROM dishes WHERE name = ?").bind(nf.name).first();
+      const nf = dishFields(it.newDish);
+      dishName = nf.name;
+      const existing = await env.DB.prepare("SELECT id FROM dishes WHERE name = ? AND family_id = ?")
+        .bind(nf.name, user.familyId)
+        .first();
       if (existing) {
         dishId = existing.id;
       } else {
         const row = await env.DB.prepare(
-          "INSERT INTO dishes (name, category, ingredients, steps, minutes, spice, owner, favorite, image, created_at) VALUES (?,?,?,?,?,?,?,0,?,?)",
+          "INSERT INTO dishes (name, category, ingredients, steps, minutes, spice, owner, owner_id, favorite, image, created_at, family_id) VALUES (?,?,?,?,?,?,?,?,0,?,?,?)",
         )
-          .bind(nf.name, nf.category, nf.ingredients, nf.steps, nf.minutes, nf.spice, nf.owner, nf.image ?? "", Date.now())
+          .bind(
+            nf.name,
+            nf.category,
+            nf.ingredients,
+            nf.steps,
+            nf.minutes,
+            nf.spice,
+            orderedBy,
+            user.id,
+            nf.image ?? "",
+            Date.now(),
+            user.familyId,
+          )
           .run();
         dishId = row.meta.last_row_id;
       }
@@ -393,9 +622,9 @@ async function placeOrder(env, args) {
   if (resolved.length === 0) throw new HttpError(400, "至少点一道菜。");
 
   const order = await env.DB.prepare(
-    "INSERT INTO orders (meal_date, meal, ordered_by, note, status, rating, created_at) VALUES (?,?,?,?,'待做',0,?)",
+    "INSERT INTO orders (meal_date, meal, ordered_by, ordered_by_id, note, status, rating, created_at, family_id) VALUES (?,?,?,?,?,'待做',0,?,?)",
   )
-    .bind(mealDate, meal, orderedBy, note, Date.now())
+    .bind(mealDate, meal, orderedBy, user.id, note, Date.now(), user.familyId)
     .run();
   const orderId = order.meta.last_row_id;
   await env.DB.batch(
@@ -408,37 +637,43 @@ async function placeOrder(env, args) {
   return { id: orderId };
 }
 
-async function setOrderStatus(env, args) {
+async function setOrderStatus(env, args, user) {
   const id = intIn(args?.id, 1, Number.MAX_SAFE_INTEGER, 0);
   const status = STATUSES.includes(args?.status) ? args.status : "";
   if (!id || !status) throw new HttpError(400, "这单状态不对。");
-  await env.DB.prepare("UPDATE orders SET status = ?, finished_at = ? WHERE id = ?")
-    .bind(status, status === "开饭了" ? Date.now() : null, id)
+  await env.DB.prepare("UPDATE orders SET status = ?, finished_at = ? WHERE id = ? AND family_id = ?")
+    .bind(status, status === "开饭了" ? Date.now() : null, id, user.familyId)
     .run();
   return { ok: true };
 }
 
-async function toggleItemDone(env, args) {
+async function toggleItemDone(env, args, user) {
   const itemId = intIn(args?.itemId, 1, Number.MAX_SAFE_INTEGER, 0);
   if (!itemId) throw new HttpError(400, "找不到这道菜。");
-  await env.DB.prepare("UPDATE order_items SET done = ? WHERE id = ?")
-    .bind(args?.done ? 1 : 0, itemId)
+  await env.DB.prepare(
+    "UPDATE order_items SET done = ? WHERE id = ? AND order_id IN (SELECT id FROM orders WHERE family_id = ?)",
+  )
+    .bind(args?.done ? 1 : 0, itemId, user.familyId)
     .run();
   return { ok: true };
 }
 
-async function rateOrder(env, args) {
+async function rateOrder(env, args, user) {
   const id = intIn(args?.id, 1, Number.MAX_SAFE_INTEGER, 0);
   if (!id) throw new HttpError(400, "找不到这单。");
-  await env.DB.prepare("UPDATE orders SET rating = ? WHERE id = ?")
-    .bind(intIn(args?.rating, 0, 5, 0), id)
+  await env.DB.prepare("UPDATE orders SET rating = ? WHERE id = ? AND family_id = ?")
+    .bind(intIn(args?.rating, 0, 5, 0), id, user.familyId)
     .run();
   return { ok: true };
 }
 
-async function deleteOrder(env, args) {
+async function deleteOrder(env, args, user) {
   const id = intIn(args?.id, 1, Number.MAX_SAFE_INTEGER, 0);
   if (!id) throw new HttpError(400, "找不到这单。");
+  const row = await env.DB.prepare("SELECT id FROM orders WHERE id = ? AND family_id = ?")
+    .bind(id, user.familyId)
+    .first();
+  if (!row) throw new HttpError(404, "找不到这单。");
   await env.DB.batch([
     env.DB.prepare("DELETE FROM order_items WHERE order_id = ?").bind(id),
     env.DB.prepare("DELETE FROM ingredient_checks WHERE order_id = ?").bind(id),
@@ -447,10 +682,14 @@ async function deleteOrder(env, args) {
   return { ok: true };
 }
 
-async function toggleIngredient(env, args) {
+async function toggleIngredient(env, args, user) {
   const orderId = intIn(args?.orderId, 1, Number.MAX_SAFE_INTEGER, 0);
   const ingredient = text(args?.ingredient, 40);
   if (!orderId || !ingredient) throw new HttpError(400, "食材不对。");
+  const order = await env.DB.prepare("SELECT id FROM orders WHERE id = ? AND family_id = ?")
+    .bind(orderId, user.familyId)
+    .first();
+  if (!order) throw new HttpError(404, "找不到这单。");
   const checked = args?.checked ? 1 : 0;
   const row = await env.DB.prepare(
     "SELECT id FROM ingredient_checks WHERE order_id = ? AND ingredient = ?",
@@ -471,17 +710,92 @@ async function toggleIngredient(env, args) {
   return { ok: true };
 }
 
-async function renameOwner(env, args) {
-  const from = text(args?.from, 12);
-  const to = text(args?.to, 12);
-  if (!from || !to) throw new HttpError(400, "名字不能为空。");
-  if (from !== to) {
-    await env.DB.batch([
-      env.DB.prepare("UPDATE dishes SET owner = ? WHERE owner = ?").bind(to, from),
-      env.DB.prepare("UPDATE orders SET ordered_by = ? WHERE ordered_by = ?").bind(to, from),
-    ]);
+async function updateMe(env, args, user) {
+  const name = text(args?.name, 12);
+  if (!name) throw new HttpError(400, "名字不能为空。");
+  const batch = [env.DB.prepare("UPDATE users SET display_name = ? WHERE id = ?").bind(name, user.id)];
+  if (user.familyId != null) {
+    batch.push(
+      env.DB.prepare("UPDATE dishes SET owner = ? WHERE family_id = ? AND owner_id = ?").bind(
+        name,
+        user.familyId,
+        user.id,
+      ),
+      env.DB.prepare("UPDATE orders SET ordered_by = ? WHERE family_id = ? AND ordered_by_id = ?").bind(
+        name,
+        user.familyId,
+        user.id,
+      ),
+    );
   }
+  await env.DB.batch(batch);
   return { ok: true };
+}
+
+async function setAiKey(env, args, user) {
+  const key = typeof args?.key === "string" ? args.key.trim() : "";
+  if (key === "") {
+    await env.DB.prepare("UPDATE users SET ai_key_enc = '' WHERE id = ?").bind(user.id).run();
+    return { ok: true, hasAiKey: false, aiKeyHint: "" };
+  }
+  if (key.length < 8 || key.length > 200 || /\s/.test(key)) {
+    throw new HttpError(400, "这个 Key 看着不对，检查一下有没有复制完整。");
+  }
+  const enc = await encryptAiKey(env, key);
+  await env.DB.prepare("UPDATE users SET ai_key_enc = ? WHERE id = ?").bind(enc, user.id).run();
+  return { ok: true, hasAiKey: true, aiKeyHint: await aiKeyHint(env, enc) };
+}
+
+async function createFamily(env, args, user) {
+  if (user.familyId != null) throw new HttpError(400, "你已经在家庭里了。");
+  const famName = text(args?.name, 20);
+  if (!famName) throw new HttpError(400, "给家庭起个名字。");
+  const row = await env.DB.prepare("INSERT INTO families (name, invite_code, created_at) VALUES (?,?,?)")
+    .bind(famName, await genInviteCode(env), Date.now())
+    .run();
+  await env.DB.prepare("UPDATE users SET family_id = ?, is_owner = 1 WHERE id = ?")
+    .bind(row.meta.last_row_id, user.id)
+    .run();
+  return { ok: true };
+}
+
+async function joinFamily(env, args, user) {
+  if (user.familyId != null) throw new HttpError(400, "你已经在家庭里了。");
+  const code = text(args?.code, 12).toUpperCase();
+  if (!code) throw new HttpError(400, "填一下家庭码。");
+  const fam = await env.DB.prepare("SELECT id FROM families WHERE invite_code = ?").bind(code).first();
+  if (!fam) throw new HttpError(400, "家庭码不对，检查一下再试。");
+  await env.DB.prepare("UPDATE users SET family_id = ?, is_owner = 0 WHERE id = ?").bind(fam.id, user.id).run();
+  return { ok: true };
+}
+
+async function leaveFamily(env, _args, user) {
+  if (user.familyId == null) throw new HttpError(400, "你还没在家庭里。");
+  if (user.isOwner) throw new HttpError(400, "家庭主不能退出自己的家庭。");
+  await env.DB.prepare("UPDATE users SET family_id = NULL, is_owner = 0 WHERE id = ?").bind(user.id).run();
+  return { ok: true };
+}
+
+async function removeMember(env, args, user) {
+  if (!user.isOwner) throw new HttpError(403, "只有家庭主能移出成员。");
+  const memberId = intIn(args?.memberId, 1, Number.MAX_SAFE_INTEGER, 0);
+  if (!memberId || memberId === user.id) throw new HttpError(400, "不能移出自己。");
+  const target = await env.DB.prepare("SELECT id FROM users WHERE id = ? AND family_id = ?")
+    .bind(memberId, user.familyId)
+    .first();
+  if (!target) throw new HttpError(404, "家庭里没有这个人。");
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET family_id = NULL, is_owner = 0 WHERE id = ?").bind(memberId),
+    env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(memberId),
+  ]);
+  return { ok: true };
+}
+
+async function regenerateInvite(env, _args, user) {
+  if (!user.isOwner) throw new HttpError(403, "只有家庭主能换家庭码。");
+  const code = await genInviteCode(env);
+  await env.DB.prepare("UPDATE families SET invite_code = ? WHERE id = ?").bind(code, user.familyId).run();
+  return { ok: true, inviteCode: code };
 }
 
 const ACTIONS = {
@@ -496,10 +810,18 @@ const ACTIONS = {
   rateOrder,
   deleteOrder,
   toggleIngredient,
-  renameOwner,
+  updateMe,
+  setAiKey,
+  createFamily,
+  joinFamily,
+  leaveFamily,
+  removeMember,
+  regenerateInvite,
 };
 
-async function handleActions(request, env) {
+const FAMILY_FREE_ACTIONS = new Set(["getState", "createFamily", "joinFamily", "updateMe", "setAiKey"]);
+
+async function handleActions(request, env, user) {
   if (request.method !== "POST") return json({ error: "这个接口只收 POST。" }, 405);
   let payload;
   try {
@@ -510,8 +832,11 @@ async function handleActions(request, env) {
   const action = payload?.action;
   const fn = typeof action === "string" ? ACTIONS[action] : undefined;
   if (!fn) return json({ error: `未知操作：${String(action)}` }, 400);
+  if (!FAMILY_FREE_ACTIONS.has(action) && user.familyId == null) {
+    return json({ error: "先创建或加入一个家庭。" }, 400);
+  }
   try {
-    return json(await fn(env, payload?.args ?? {}));
+    return json(await fn(env, payload?.args ?? {}, user));
   } catch (e) {
     if (e instanceof HttpError) return json({ error: e.message }, e.status);
     console.error("action failed", action, e);
@@ -519,9 +844,8 @@ async function handleActions(request, env) {
   }
 }
 
-/* ---------- 图片上传（KV） ---------- */
 
-async function handleUpload(request, env) {
+async function handleUpload(request, env, user) {
   if (request.method !== "POST") return json({ error: "这个接口只收 POST。" }, 405);
   if (!env.IMAGES) return json({ error: "图片存储还没配好（缺 KV 绑定 IMAGES）。" }, 503);
   let form;
@@ -539,24 +863,27 @@ async function handleUpload(request, env) {
   if (file.size > 8 * 1024 * 1024) return json({ error: "图片太大了，换一张小点的。" }, 413);
 
   const key = `dish/${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
-  await env.IMAGES.put(key, await file.arrayBuffer(), { metadata: { contentType: type } });
+  await env.IMAGES.put(key, await file.arrayBuffer(), {
+    metadata: { contentType: type, familyId: user.familyId ?? 0 },
+  });
   return json({ url: `/api/img/${key}` });
 }
 
-async function handleImage(request, env, url) {
+async function handleImage(request, env, url, user) {
   const key = url.pathname.slice("/api/img/".length);
   if (!/^dish\/[0-9a-z-]+$/.test(key)) return new Response("not found", { status: 404 });
   const got = await env.IMAGES.getWithMetadata(key, "arrayBuffer");
   if (!got.value) return new Response("not found", { status: 404 });
+  const fam = Number(got.metadata?.familyId ?? 0);
+  if (fam && fam !== (user.familyId ?? 0)) return new Response("not found", { status: 404 });
   return new Response(got.value, {
     headers: {
       "content-type": got.metadata?.contentType ?? "image/webp",
-      "cache-control": "public, max-age=31536000, immutable",
+      "cache-control": "private, max-age=31536000, immutable",
     },
   });
 }
 
-/* ---------- AI 菜谱（DeepSeek 官方 Chat Completions：思考模式 + JSON 输出 + 图像理解 + 流式） ---------- */
 
 const AI_SYSTEM = `你是「家庭点餐」小站里的菜谱助手。用户会用聊天的方式提需求：想吃什么、口味、几个人吃、多少时间、忌口，也可能让你改刚刚那道菜；有时还会发一张图片（冰箱里的食材、想复刻的菜、菜谱截图），你要先看懂图片再给菜谱。
 请只输出一个 JSON 对象，不要 markdown、不要代码块、不要多余文字：
@@ -573,7 +900,6 @@ const AI_SYSTEM = `你是「家庭点餐」小站里的菜谱助手。用户会�
 }
 dish 必须完整、能直接照着做。用户如果只是在问问题，就给一个最贴近他需求的建议菜。用户如果让你改上一版菜谱，保留没提到的部分，只改他说的。`;
 
-/* 官方用户元信息标记：告诉模型今天几号、星期几、用的中文。紧跟在该轮 user 消息前面 */
 function aiReminder() {
   const t = new Date(Date.now() + 8 * 3600 * 1000);
   const y = t.getUTCFullYear();
@@ -585,7 +911,6 @@ function aiReminder() {
 
 const AI_IMAGE_RE = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
 
-/* user 消息内容：纯文字，或 [文字, 图片]（图片走 base64 data URL，detail=low 省 token） */
 function normalizeAiUserContent(content) {
   if (typeof content === "string") return content.trim().slice(0, 2000);
   if (!Array.isArray(content)) return "";
@@ -607,9 +932,6 @@ function normalizeAiUserContent(content) {
   return parts;
 }
 
-/* 按官方多轮对话拼接：system 固定在前（吃前缀缓存），历史 assistant 原样回传 content；
-   不带 tools 时 reasoning_content 不需要回传，传了也会被忽略。
-   图片只保留最近 2 张，更早的换成文字占位，省 token。 */
 function buildAiMessages(history, withReminder) {
   const prepared = [];
   for (const m of history) {
@@ -653,7 +975,6 @@ function aiErrorMessage(status, raw) {
   try {
     data = JSON.parse(raw);
   } catch {
-    /* 上游有时回纯文本/HTML，下面统一收拾 */
   }
   const trimmed = raw.trimStart();
   const msg =
@@ -666,20 +987,36 @@ function aiErrorMessage(status, raw) {
   return `AI 生成失败：${msg}`;
 }
 
-async function handleAi(request, env) {
+async function handleAi(request, env, user) {
   if (request.method !== "POST") return json({ error: "这个接口只收 POST。" }, 405);
-  // 两个名字都认：控制台里常见的 DEEPSEEK_API_KEY 和 DEEPSEEK_APIKEY
-  const key = env.DEEPSEEK_API_KEY || env.DEEPSEEK_APIKEY;
-  if (!key) {
-    return json(
-      {
-        error: isLocalRequest(request)
-          ? "本地开发服务读不到 Cloudflare 上的 AI 密钥：在项目根目录建一个 .dev.vars 文件，写一行 DEEPSEEK_APIKEY=你的Key（这个文件不进 Git），重启 wrangler dev 就好；线上站点不受影响。"
-          : "AI 还没配好：请在 Cloudflare 的 eat Worker 设置里加一个密钥 DEEPSEEK_API_KEY（或 DEEPSEEK_APIKEY，值是 DeepSeek 的 API Key），配好就能直接聊着写菜谱。",
-      },
-      503,
-    );
+
+  let key = "";
+  if (user.isSiteOwner) {
+    key = env.DEEPSEEK_API_KEY || env.DEEPSEEK_APIKEY || "";
+    if (!key) {
+      return json(
+        {
+          error: isLocalRequest(request)
+            ? "本地开发服务读不到 Cloudflare 上的 AI 密钥：在项目根目录建一个 .dev.vars 文件，写一行 DEEPSEEK_APIKEY=你的Key（这个文件不进 Git），重启 wrangler dev 就好；线上站点不受影响。"
+            : "AI 还没配好：请在 Cloudflare 的 eat Worker 设置里加一个密钥 DEEPSEEK_API_KEY（或 DEEPSEEK_APIKEY，值是 DeepSeek 的 API Key），配好就能直接聊着写菜谱。",
+        },
+        503,
+      );
+    }
+  } else {
+    key = user.aiKeyEnc ? await decryptAiKey(env, user.aiKeyEnc) : "";
+    if (!key) {
+      return json(
+        {
+          error:
+            "AI 菜谱用的是站长部署的 DeepSeek 额度，只给站长本人用。想用 AI 写菜谱，请填你自己的 DeepSeek API Key（用你自己的额度）；不填就不用 AI，其他功能照常用。",
+          code: "need_ai_key",
+        },
+        403,
+      );
+    }
   }
+
   let body;
   try {
     body = await request.json();
@@ -690,28 +1027,19 @@ async function handleAi(request, env) {
   const hasUser = history.some((m) => m?.role === "user" && normalizeAiUserContent(m.content) !== "");
   if (!hasUser) return json({ error: "先说说想吃什么。" }, 400);
 
-  // OpenAI 兼容接口：默认走 www.cctq.ai（cn.cctq.ai 同样可用），可用 AI_BASE_URL / AI_MODEL 覆盖
   const baseUrl = (env.AI_BASE_URL || "https://www.cctq.ai/v1").replace(/\/$/, "");
-  // 只用 flash（中转站上的模型名是 deepseek-v4.1-flash，即官方的 deepseek-flash）
   const model = env.AI_MODEL || "deepseek-v4.1-flash";
   const headers = {
     "content-type": "application/json",
     authorization: `Bearer ${key}`,
     accept: "text/event-stream",
-    // 有些 OpenAI 兼容代理会拦没有浏览器 UA 的请求
     "user-agent":
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     origin: new URL(baseUrl).origin,
     referer: `${new URL(baseUrl).origin}/`,
   };
 
-  /* 官方默认开启思考模式（effort 默认 high），显式写出来：
-     thinking.enabled + reasoning_effort=high；思维链从 reasoning_content 流式返回。
-     思考模式下 temperature 不生效，所以不传。
-     中转站如果不认某个扩展字段（400/422），逐级降级再试，保证还能用。 */
   const variants = [];
-  // 官方的 latest_reminder 用户元信息标记：当前中转站会把它当乱码喂给模型，所以默认不发；
-  // 以后直连官方 API 时设 AI_REMINDER=1 打开
   if (env.AI_REMINDER === "1") variants.push({ reminder: true, thinking: true });
   variants.push({ reminder: false, thinking: true }, { reminder: false, thinking: false });
   let lastError = "AI 生成失败，再试一次。";
@@ -739,7 +1067,6 @@ async function handleAi(request, env) {
       return json({ error: "没连上 AI 服务，检查一下网络再试。" }, 502);
     }
     if (res.ok) {
-      // 上游 SSE 原样透传给前端，由前端自己解析 reasoning_content / content 增量
       return new Response(res.body, {
         status: 200,
         headers: {
@@ -750,15 +1077,12 @@ async function handleAi(request, env) {
     }
     const raw = await res.text().catch(() => "");
     lastError = aiErrorMessage(res.status, raw);
-    // 只有 400/422（参数或消息格式不认）才降级重试；鉴权、限流、服务端错误直接报
     if (res.status !== 400 && res.status !== 422) break;
   }
   return json({ error: lastError }, 502);
 }
 
-/* ---------- 许愿（自动生成 PR） ---------- */
 
-/* UTF-8 文本转 base64（GitHub 内容接口要求） */
 function toBase64(text) {
   const bytes = new TextEncoder().encode(text);
   let bin = "";
@@ -875,33 +1199,34 @@ async function handleFeedback(request, env) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname === "/api/login") return handleLogin(request, env);
-    if (url.pathname === "/api/logout") return logout();
+    const p = url.pathname;
 
-    /* 外人没有口令：接口一律 401，页面给登录页；只放行 JS/CSS/图片这些不含数据的静态文件 */
-    if (!(await isAuthed(request, env))) {
-      if (
-        url.pathname.startsWith("/api/") ||
-        url.pathname === "/actions" ||
-        url.pathname.startsWith("/actions/")
-      ) {
-        return json({ error: "先输入家庭口令。" }, 401);
-      }
-      if (!isStaticAsset(url.pathname)) return loginPage();
+    if (isStaticAsset(p)) return env.ASSETS.fetch(request);
+
+    if (p === "/api/login") return handleLogin(request, env);
+    if (p === "/api/register") return handleRegister(request, env);
+    if (p === "/api/logout") return handleLogout(request, env);
+    if (p === "/api/me") return handleMe(request, env);
+
+    const user = await getSessionUser(request, env);
+    const isApi = p.startsWith("/api/") || p === "/actions" || p.startsWith("/actions/");
+
+    if (!user) {
+      if (isApi) return json({ error: "先登录。", code: "need_login" }, 401);
       return env.ASSETS.fetch(request);
     }
 
-    if (url.pathname === "/api/feedback") {
+    if (p === "/api/feedback") {
       if (request.method !== "POST") {
         return json({ ok: false, error: "这个接口只收 POST 提交。" }, 405);
       }
       return handleFeedback(request, env);
     }
-    if (url.pathname === "/api/upload") return handleUpload(request, env);
-    if (url.pathname.startsWith("/api/img/")) return handleImage(request, env, url);
-    if (url.pathname === "/api/ai-recipe") return handleAi(request, env);
-    if (url.pathname === "/actions" || url.pathname.startsWith("/actions/")) {
-      return handleActions(request, env);
+    if (p === "/api/upload") return handleUpload(request, env, user);
+    if (p.startsWith("/api/img/")) return handleImage(request, env, url, user);
+    if (p === "/api/ai-recipe") return handleAi(request, env, user);
+    if (p === "/actions" || p.startsWith("/actions/")) {
+      return handleActions(request, env, user);
     }
     return env.ASSETS.fetch(request);
   },

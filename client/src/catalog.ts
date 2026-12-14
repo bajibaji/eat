@@ -1,4 +1,3 @@
-// 家常推荐目录：只是建议，点选下单或加入菜谱后才进我家菜谱。
 export type CatalogDish = {
   name: string;
   category: "荤菜" | "素菜" | "汤" | "主食" | "凉菜";

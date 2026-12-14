@@ -1,6 +1,3 @@
-// 菜品照片：内置的 26 道推荐菜，按菜名查 public/dishes 下的静态图。
-// 自家新加的菜没照片时，界面回落到分类色块大字，不拿别的菜的图冒充；
-// 用户自己上传的图存在菜品记录的 image 字段里，界面优先用它。
 const base = import.meta.env.BASE_URL;
 
 export const DISH_IMAGES: Record<string, string> = {

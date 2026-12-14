@@ -1,20 +1,9 @@
-/*
- * 动效组件层 —— 只用用户清单里的库：
- * - Magnet / SplitText / TiltedCard / SpotlightCard：React Bits 复制式组件，按其官方实现引入
- *   （SplitText 官方依赖 GSAP，现已装 gsap，用 GSAP 做拆字入场）
- * - AuroraBackground：Aceternity UI 复制式组件，按其官方实现引入（aurora keyframes 在 theme.css）
- * - Reveal / ParallaxLayer：GSAP ScrollTrigger 滚动叙事（浮现/缩放/视差），scroller 认外壳的根滚动容器
- * - 其余微交互走 Motion（原 Framer Motion）。触屏设备自动关掉倾斜/磁吸/聚光追踪，保流畅。
- */
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 
 gsap.registerPlugin(ScrollTrigger);
 
-/* Muse 外壳里真正滚动的是 [data-generated-space-root]（fixed + overflow:auto），
-   window 本身不滚。ScrollTrigger 默认盯 window，必须显式把 scroller 指给这个容器，
-   否则触发点永远算不对、滚动相关的动效全失效。 */
 function pageScroller(): Element | undefined {
   return document.querySelector("[data-generated-space-root]") ?? undefined;
 }
@@ -31,7 +20,6 @@ function finePointer(): boolean {
   return typeof window !== "undefined" && window.matchMedia("(pointer: fine)").matches;
 }
 
-/* ---------- React Bits: Magnet ---------- */
 export function Magnet({
   children,
   padding = 60,
@@ -79,7 +67,6 @@ export function Magnet({
   );
 }
 
-/* ---------- React Bits: SplitText（GSAP 拆字入场，官方实现路径） ---------- */
 export function SplitText({
   text,
   className,
@@ -132,7 +119,6 @@ export function SplitText({
   );
 }
 
-/* ---------- React Bits: TiltedCard + SpotlightCard（3D 倾斜视差 + 聚光灯边框） ---------- */
 export function TiltedSpotlightCard({
   children,
   className,
@@ -191,7 +177,6 @@ export function TiltedSpotlightCard({
   );
 }
 
-/* ---------- Aceternity UI: Aurora Background ---------- */
 export function AuroraBackground({
   children,
   className,
@@ -213,7 +198,6 @@ export function AuroraBackground({
   );
 }
 
-/* ---------- 入场：GSAP ScrollTrigger 滚动浮现 + 轻缩放 ---------- */
 export function Reveal({
   children,
   className,
@@ -231,7 +215,6 @@ export function Reveal({
     const el = ref.current;
     if (!el || reduce) return;
     const ctx = gsap.context(() => {
-      /* 只做位移+缩放，不设透明：屏外卡片保持可达，滚动到才浮现 */
       gsap.fromTo(
         el,
         { y: 30, scale: 0.985 },
@@ -261,7 +244,6 @@ export function Reveal({
   );
 }
 
-/* ---------- 视差层：GSAP ScrollTrigger scrub，随滚动漂移 ---------- */
 export function ParallaxLayer({
   children,
   className,

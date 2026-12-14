@@ -1,6 +1,3 @@
-// 从旧成品 bundle 里把内联的 26 张菜品图拆回独立文件。
-// 旧构建把 client/src/assets/dishes/dish-01..26.jpg 以 data URI 内联进了 JS，
-// 源码仓库没带二进制图；这里按 bundle 中的出现顺序还原（构建顺序与导入顺序一致）。
 import fs from "node:fs";
 import path from "node:path";
 
@@ -15,7 +12,7 @@ let n = 0;
 const seen = new Set();
 while ((m = re.exec(src))) {
   const [, ext, b64] = m;
-  if (seen.has(b64)) continue; // 同一张图只写一次
+  if (seen.has(b64)) continue;
   seen.add(b64);
   n += 1;
   const file = path.join(outDir, `dish-${String(n).padStart(2, "0")}.${ext === "jpeg" ? "jpg" : ext}`);

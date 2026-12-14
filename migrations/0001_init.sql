@@ -1,5 +1,3 @@
--- 家庭点餐 D1 初始化：菜谱、点单、点单项、买菜勾选。
--- 与 client 端 api.ts 的字段一一对应。
 CREATE TABLE IF NOT EXISTS dishes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,

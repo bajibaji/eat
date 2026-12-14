@@ -5,12 +5,13 @@
 # 许愿自动生成 PR：fine-grained token，只选 eat 仓库，Contents + Pull requests 读写
 GITHUB_TOKEN=
 
-# AI 写菜谱：DeepSeek（或中转站）的 API Key
+# AI 写菜谱：DeepSeek（或中转站）的 API Key —— 只有站长（第一个注册的账号）能用这份密钥，
+# 其他成员要用得在自己账号里填自己的 Key
 DEEPSEEK_APIKEY=
 
 # 可选：AI 接口地址和模型（默认 https://www.cctq.ai/v1 和 deepseek-v4.1-flash）
 # AI_BASE_URL=https://www.cctq.ai/v1
 # AI_MODEL=deepseek-v4.1-flash
 
-# 可选：本地家庭口令（不填则本地不锁站）
-# FAMILY_PIN=
+# 可选：加密成员自填 AI Key 用的密钥（不填则回退到旧的 FAMILY_PIN 或固定串，建议线上配一个）
+# AUTH_SECRET=
