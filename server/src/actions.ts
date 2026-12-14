@@ -157,6 +157,43 @@ export const Actions = {
     },
   }),
 
+  batchAddDishes: defineAction({
+    description: "一次把多道菜批量加进菜谱：同名已有的跳过，返回实际加了哪些、跳过哪些。",
+    request: z.object({
+      dishes: z.array(z.object(dishFields)).min(1, "至少报一道菜").max(30, "一次最多30道"),
+    }),
+    response: z.object({
+      added: z.array(z.string()),
+      skipped: z.array(z.string()),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const existing = await db.select({ name: schema.dishes.name }).from(schema.dishes);
+      const have = new Set(existing.map((d) => d.name));
+      const added: string[] = [];
+      const skipped: string[] = [];
+      const fresh: (typeof args.dishes)[number][] = [];
+      for (const d of args.dishes) {
+        if (have.has(d.name)) {
+          skipped.push(d.name);
+        } else {
+          have.add(d.name);
+          fresh.push(d);
+          added.push(d.name);
+        }
+      }
+      if (fresh.length > 0) {
+        const statements: BatchItem<"sqlite">[] = fresh.map((d) =>
+          db.insert(schema.dishes).values(d),
+        );
+        const [first, ...rest] = statements;
+        if (first) await db.batch([first, ...rest]);
+      }
+      ctx.invalidateQueries();
+      return { added, skipped };
+    },
+  }),
+
   updateDish: defineAction({
     description: "修改一道菜的菜谱。",
     request: z.object({ id: z.number().int(), ...dishFields }),

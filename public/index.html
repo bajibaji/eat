@@ -1,27 +1,25 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#f4f0fc" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#160b26" media="(prefers-color-scheme: dark)" />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="apple-mobile-web-app-title" content="家庭点餐" />
-    <meta name="description" content="家里人的点餐小站：菜谱按人分，谁有空谁做。" />
+    <!-- Empty inline icon: stops the browser fetching /favicon.ico, which
+         lives outside the space's routes and fails auth. -->
     <link rel="icon" href="data:," />
     <title>家庭点餐</title>
     <script>
+      // 渲染前先套上记住的深浅色，避免闪一下白屏
       try {
         var t = localStorage.getItem("theme-pref");
         if (t === "dark" || t === "light") document.documentElement.dataset.theme = t;
       } catch (e) {}
     </script>
-    <script type="module" crossorigin src="/assets/index-B1dXPsP3.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-DI-YnEHx.css">
-  </head>
+    
+  <link rel="stylesheet" crossorigin href="./assets/index-57bbmm8m.css"><script type="module" crossorigin src="./assets/index-esc7e68h.js"></script></head>
   <body>
-    <div data-generated-space-root=""></div>
+    <div
+      data-generated-space-root=""
+    ></div>
   </body>
 </html>
