@@ -11,6 +11,13 @@
 - `wrangler.jsonc` — Worker 配置（name=eat，assets 指向 `./public`）。
 - `client/`、`server/`、`drizzle/` — 应用源码（Muse 空间版的同一份代码；菜品原图在空间里，仓库源码不带二进制图）。
 
+## 依赖说明（为什么 Cloudflare 能装通）
+
+`package.json` 里所有依赖都是 npm 官方源的正式版本号，`bun install` 可以直接装通。注意两点：
+
+- 空间内部构建用的清单带本机 `file:` 路径（Muse 运行时专用），**不能**原样放进本仓库——2026-12-14 的一次 Cloudflare 构建就是这样失败的（`@hatch/space-sdk`、`three`、`gsap` 等报 ENOENT）。本仓库的清单已换成对应的官方版本号：three 0.180.0、gsap 3.13.0、motion 15.0.2、lenis 1.3.30、@heroui/react 与 @heroui/styles 3.2.9、@types/three 0.180.0 等，并删掉了整段只对本机路径生效的 `overrides`。
+- `@hatch/space-sdk` 是 Muse 内部包、没有发布到 npm，所以清单里不列它。Cloudflare 只部署 `public/` 成品、不从源码构建，用不到它；源码里的 import 保留原样，仅供在 Muse 空间里构建时使用。
+
 ## 共用数据
 
 菜谱和点单数据保存在 Muse 空间的数据库里，没有搬家：两台手机在空间里打开，看到的是同一份。

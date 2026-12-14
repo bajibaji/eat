@@ -39,6 +39,17 @@ export const UPDATES: UpdateEntry[] = [
       "反馈：在应用里填好点提交，GitHub 会打开并把标题、内容都填好，你点一下创建，就以你的账号在 eat 仓库里记一条 Issue",
     ],
   },
+  {
+    version: "2026-12-14-v11",
+    asked: [
+      "Cloudflare 构建失败了：依赖全是本机 file: 路径，装不上，修好 eat 仓库的依赖让 Cloudflare 能部署",
+    ],
+    changed: [
+      "eat 仓库的依赖清单换成 npm 官方源的正式版本号（three、gsap、motion、lenis、HeroUI 等都和空间里实际用的版本对齐），删掉了只对本机路径生效的 overrides，装依赖实测能一次装通",
+      "Muse 内部包 @hatch/space-sdk 没有发布到 npm，清单里不再列它：Cloudflare 只发成品站、不从源码构建，用不到它，README 里写清了原因",
+      "修好的清单已推到 bajibaji/eat 的 main，Cloudflare 重新部署即可",
+    ],
+  },
 ];
 
 export const LATEST_VERSION = UPDATES[UPDATES.length - 1]?.version ?? "";
