@@ -570,6 +570,22 @@ function Main({ session }: { session: Session }) {
     [data],
   );
 
+  const awaitingMe = useMemo(
+    () =>
+      pending.reduce((sum, o) => {
+        let n = sum;
+        for (const it of o.items) {
+          if (it.done || it.cook) continue;
+          const mine =
+            it.ownerId === meUser.id || (it.ownerId == null && it.owner !== "" && it.owner === meUser.name);
+          if (!it.declined && mine) n += 1;
+          else if (it.declined && !mine) n += 1;
+        }
+        return n;
+      }, 0),
+    [pending, meUser],
+  );
+
   const addToCart = (item: Omit<CartItem, "qty" | "note">) => {
     setCart((prev) => {
       const found = prev.find((c) => c.key === item.key);
@@ -686,6 +702,7 @@ function Main({ session }: { session: Session }) {
                 <OrderTab
                   data={data}
                   members={members}
+                  me={meUser}
                   pending={pending}
                   cart={cart}
                   addToCart={addToCart}
@@ -767,7 +784,15 @@ function Main({ session }: { session: Session }) {
                   )}
                   <span className="relative inline-flex items-center gap-1">
                     {t}
-                    {t === "待做" && pending.length > 0 && (
+                    {t === "待做" && awaitingMe > 0 && (
+                      <span
+                        aria-label={`有 ${awaitingMe} 道菜等你回应或接手`}
+                        className="flex size-5 items-center justify-center rounded-full bg-amber text-xs font-extrabold text-white"
+                      >
+                        {awaitingMe}
+                      </span>
+                    )}
+                    {t === "待做" && awaitingMe === 0 && pending.length > 0 && (
                       <span
                         className={`flex size-5 items-center justify-center rounded-full text-xs font-extrabold ${
                           selected ? "bg-white text-tomato-deep" : "bg-tomato text-white"
@@ -1978,6 +2003,7 @@ function DishCard({
 function OrderTab({
   data,
   members,
+  me,
   pending,
   cart,
   addToCart,
@@ -1987,6 +2013,7 @@ function OrderTab({
 }: {
   data: State;
   members: Member[];
+  me: SessionUser;
   pending: Order[];
   cart: CartItem[];
   addToCart: (item: Omit<CartItem, "qty" | "note">) => void;
@@ -2083,6 +2110,13 @@ function OrderTab({
   const ownerValue = ownerOptions.includes(ownerFilter) ? ownerFilter : "all";
   const groups = groupByOwner(home, members).filter((g) => ownerValue === "all" || g.key === ownerValue);
   const todayPending = pending.filter((o) => o.mealDate === dateStr(new Date()));
+  const shortResponse = (i: Order["items"][number]) => {
+    const isMine = i.ownerId === me.id || (i.ownerId == null && i.owner !== "" && i.owner === me.name);
+    if (i.cook) return i.cookId === me.id || (i.cookId == null && i.cook === me.name) ? "你来做" : `${i.cook}来做`;
+    if (i.declined) return "等接手";
+    if (i.owner) return isMine ? "等你回应" : `等${i.owner}回应`;
+    return "等家人来做";
+  };
 
   const pickRandom = () => {
     const pool: Omit<CartItem, "qty" | "note">[] = data.dishes.map((d) => ({
@@ -2180,7 +2214,7 @@ function OrderTab({
           >
             <span className="text-base font-medium">
               <span className="font-extrabold">今天已点：</span>
-              {todayPending.map((o) => `${o.meal} ${o.items.map((i) => i.dishName).join("、")}（${o.status}）`).join("；")}
+              {todayPending.map((o) => `${o.meal} ${o.items.map((i) => `${i.dishName}（${shortResponse(i)}）`).join("、")}（${o.status}）`).join("；")}
             </span>
             <span className="shrink-0 font-extrabold text-tomato">去看 →</span>
           </Btn>

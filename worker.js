@@ -760,7 +760,7 @@ async function claimItem(env, args, user) {
   const itemId = intIn(args?.itemId, 1, Number.MAX_SAFE_INTEGER, 0);
   if (!itemId) throw new HttpError(400, "找不到这道菜。");
   const item = await env.DB.prepare(
-    "SELECT oi.id, o.status FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE oi.id = ? AND o.family_id = ?",
+    "SELECT oi.id, oi.order_id, o.status FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE oi.id = ? AND o.family_id = ?",
   )
     .bind(itemId, user.familyId)
     .first();
@@ -769,6 +769,11 @@ async function claimItem(env, args, user) {
   await env.DB.prepare("UPDATE order_items SET cook = ?, cook_id = ?, declined = 0 WHERE id = ?")
     .bind(user.name, user.id, itemId)
     .run();
+  if (item.status === "待做") {
+    await env.DB.prepare("UPDATE orders SET status = '做着呢' WHERE id = ? AND family_id = ?")
+      .bind(item.order_id, user.familyId)
+      .run();
+  }
   return { ok: true };
 }
 

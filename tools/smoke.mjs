@@ -129,37 +129,35 @@ check("getState 能看到新菜且归属站长", Boolean(dishRow) && dishRow.own
 const unownedRow = withDish.data?.dishes?.find((d) => d.id === unowned.data?.id);
 check("未署名菜 owner 为空、ownerId 为 null", Boolean(unownedRow) && unownedRow.owner === "" && unownedRow.ownerId === null, unownedRow);
 
+const freeOrder = await owner.action("placeOrder", {
+  mealDate: new Date().toISOString().slice(0, 10),
+  meal: "晚餐",
+  note: "",
+  items: [{ dishId: null, dishName: `测试蛋炒饭${stamp}`, qty: 1, note: "", newDish: null }],
+});
+check("阶段二：自由菜名不能直接下单（400）", freeOrder.status === 400, freeOrder);
+const ghostOrder = await owner.action("placeOrder", {
+  mealDate: new Date().toISOString().slice(0, 10),
+  meal: "晚餐",
+  note: "",
+  items: [{ dishId: 999999, dishName: "不存在的菜", qty: 1, note: "", newDish: null }],
+});
+check("阶段二：不在菜谱里的菜下单 404", ghostOrder.status === 404, ghostOrder);
+
 const ordered = await owner.action("placeOrder", {
   mealDate: new Date().toISOString().slice(0, 10),
   meal: "晚餐",
   orderedBy: "随便",
   note: "少放盐",
-  items: [
-    { dishId: added.data?.id, dishName: `测试番茄牛腩${stamp}`, qty: 2, note: "多汤", newDish: null },
-    {
-      dishId: null,
-      dishName: `测试蛋炒饭${stamp}`,
-      qty: 1,
-      note: "",
-      newDish: {
-        name: `测试蛋炒饭${stamp}`,
-        category: "主食",
-        ingredients: "米饭、鸡蛋",
-        steps: "炒。",
-        minutes: 10,
-        spice: 0,
-      },
-    },
-    { dishId: 999999, dishName: "不存在的菜", qty: 1, note: "", newDish: null },
-  ],
+  items: [{ dishId: added.data?.id, dishName: `测试番茄牛腩${stamp}`, qty: 2, note: "多汤", newDish: null }],
 });
 check("placeOrder 返回 id", ordered.data?.id > 0, ordered);
 
 const afterOrder = await owner.action("getState");
 const order = afterOrder.data?.orders?.find((o) => o.id === ordered.data?.id);
 check("点单已入库且署名当前账号", Boolean(order) && order.orderedBy === "佳哥", order);
-check("点单项 2 道（外家庭/不存在的 dishId 不匹配）", order?.items?.length === 3 && order.items[0].dishId === added.data?.id, order?.items);
-check("推荐菜自动进菜谱", afterOrder.data?.dishes?.some((d) => d.name === `测试蛋炒饭${stamp}`), null);
+check("点单项只有家里菜谱这 1 道", order?.items?.length === 1 && order.items[0].dishId === added.data?.id, order?.items);
+check("点单项快照了菜谱主人", order?.items?.[0]?.owner === "佳哥" && order?.items?.[0]?.ownerId === ownerId, order?.items?.[0]);
 const itemId = order?.items?.[0]?.id;
 
 const started = await owner.action("setOrderStatus", { id: ordered.data?.id, status: "做着呢" });
@@ -215,6 +213,50 @@ check("家庭成员 2 人", memberMe.data?.members?.length === 2, memberMe.data?
 
 const memberState = await member.action("getState");
 check("成员看到同一份菜谱", memberState.data?.dishes?.some((d) => d.id === added.data?.id), null);
+
+const wish = await owner.action("addWish", { name: `冒烟想吃菜${stamp}`, category: "荤菜", note: "" });
+check("addWish 返回 id", wish.data?.id > 0 && wish.data?.existed === false, wish);
+const wishDup = await owner.action("addWish", { name: `冒烟想吃菜${stamp}`, category: "荤菜", note: "" });
+check("重复许愿返回 existed", wishDup.data?.existed === true && wishDup.data?.id === wish.data?.id, wishDup);
+const withWish = await member.action("getState");
+check("成员能看到想吃清单", withWish.data?.wishes?.some((w) => w.id === wish.data?.id), withWish.data?.wishes);
+const claimed = await member.action("claimWish", { id: wish.data?.id });
+check("成员认领愿望（我会做）", claimed.data?.dishId > 0 && claimed.data?.existed === false, claimed);
+const afterClaim = await member.action("getState");
+const claimedDish = afterClaim.data?.dishes?.find((d) => d.id === claimed.data?.dishId);
+check("认领后菜进认领人菜谱且愿望消失", claimedDish?.owner === "卷哥" && claimedDish?.ownerId === memberId && !afterClaim.data?.wishes?.some((w) => w.id === wish.data?.id), claimedDish);
+
+const memberOrder = await member.action("placeOrder", {
+  mealDate: new Date().toISOString().slice(0, 10),
+  meal: "午餐",
+  note: "",
+  items: [{ dishId: added.data?.id, dishName: `测试番茄牛腩${stamp}`, qty: 1, note: "", newDish: null }],
+});
+check("成员点站长的菜", memberOrder.data?.id > 0, memberOrder);
+const moState = await member.action("getState");
+const mo = moState.data?.orders?.find((o) => o.id === memberOrder.data?.id);
+const moItem = mo?.items?.[0];
+check("成员点的单快照主人是站长", moItem?.owner === "佳哥" && moItem?.ownerId === ownerId && moItem?.cook === "", moItem);
+const claim1 = await member.action("claimItem", { itemId: moItem?.id });
+check("成员接单（我来做）", claim1.data?.ok === true, claim1);
+const afterClaimItem = await owner.action("getState");
+const ci = afterClaimItem.data?.orders?.find((o) => o.id === memberOrder.data?.id)?.items?.[0];
+check("接单后 cook 是成员", ci?.cook === "卷哥" && ci?.cookId === memberId && ci?.declined === false, ci);
+check("有人接单后整单自动变做着呢", afterClaimItem.data?.orders?.find((o) => o.id === memberOrder.data?.id)?.status === "做着呢", afterClaimItem.data?.orders?.find((o) => o.id === memberOrder.data?.id)?.status);
+const decline = await owner.action("declineItem", { itemId: moItem?.id });
+check("菜谱主人说这顿做不了", decline.data?.ok === true, decline);
+const afterDecline = await member.action("getState");
+const di = afterDecline.data?.orders?.find((o) => o.id === memberOrder.data?.id)?.items?.[0];
+check("做不了后 declined 且 cook 清空", di?.declined === true && di?.cook === "", di);
+const takeover = await owner.action("claimItem", { itemId: moItem?.id });
+check("主人改主意接手", takeover.data?.ok === true, takeover);
+const afterTakeover = await member.action("getState");
+const ti = afterTakeover.data?.orders?.find((o) => o.id === memberOrder.data?.id)?.items?.[0];
+check("接手后 cook 是主人且 declined 清除", ti?.cook === "佳哥" && ti?.declined === false, ti);
+const cleanupOrder2 = await owner.action("deleteOrder", { id: memberOrder.data?.id });
+check("清理成员点单", cleanupOrder2.data?.ok === true, cleanupOrder2);
+const cleanupDish2 = await member.action("deleteDish", { id: claimed.data?.dishId });
+check("清理认领的菜", cleanupDish2.data?.ok === true, cleanupDish2);
 
 const badCode = await new Client().post("/api/register", {
   username: ` outsider${stamp}`.trim(),
