@@ -26,6 +26,7 @@ import {
   type Session,
   type SessionUser,
   type State,
+  type Wish,
 } from "./api";
 import { CATALOG, RECIPE_LIBRARY, type CatalogDish } from "./catalog";
 import {
@@ -85,12 +86,11 @@ const CAT_STYLE: Record<Category, { bg: string; fg: string }> = {
 
 type CartItem = {
   key: string;
-  dishId: number | null;
+  dishId: number;
   name: string;
   qty: number;
   note: string;
   minutes: number | null;
-  newDish: CatalogDish | null;
 };
 
 function dateStr(d: Date): string {
@@ -202,6 +202,7 @@ function PillGroup<T extends string>({
   onChange,
   layoutId,
   className = "",
+  labelOf,
 }: {
   label: string;
   options: readonly T[];
@@ -209,6 +210,7 @@ function PillGroup<T extends string>({
   onChange: (v: T) => void;
   layoutId: string;
   className?: string;
+  labelOf?: (opt: T) => string;
 }) {
   return (
     <div role="group" aria-label={label} className={`flex gap-2 ${className || "flex-wrap"}`}>
@@ -233,7 +235,7 @@ function PillGroup<T extends string>({
                 className="absolute inset-0 rounded-full bg-tomato shadow-[0_10px_24px_-10px_rgba(108,43,217,0.7)]"
               />
             )}
-            <span className="relative">{opt}</span>
+            <span className="relative">{labelOf ? labelOf(opt) : opt}</span>
           </motion.button>
         );
       })}
@@ -516,7 +518,6 @@ function Main({ session }: { session: Session }) {
     }
   }, [themePref]);
 
-  const fail = () => setNotice("没存上，检查一下再试一次。");
   const placeOrder = useMutation({
     mutationFn: () =>
       api.placeOrder({
@@ -529,7 +530,6 @@ function Main({ session }: { session: Session }) {
           dishName: c.name,
           qty: c.qty,
           note: c.note.trim(),
-          newDish: c.newDish,
         })),
       }),
     onSuccess: () => {
@@ -540,9 +540,9 @@ function Main({ session }: { session: Session }) {
       setMealDate(dateStr(new Date()));
       setMeal(defaultMeal());
       setTab("待做");
-      setNotice(`点好了，${placedLabel}，谁有空谁做。`);
+      setNotice(`点好了，${placedLabel}，等家人回应。`);
     },
-    onError: fail,
+    onError: (e) => setNotice(e instanceof Error ? e.message : "没存上，检查一下再试一次。"),
     onSettled: invalidate,
   });
 
@@ -695,7 +695,7 @@ function Main({ session }: { session: Session }) {
                 />
               )}
               {tab === "待做" && (
-                <PendingTab orders={pending} goOrder={() => setTab("点菜")} setNotice={setNotice} />
+                <PendingTab orders={pending} me={meUser} goOrder={() => setTab("点菜")} setNotice={setNotice} />
               )}
               {tab === "菜谱" && (
                 <RecipesTab
@@ -711,17 +711,27 @@ function Main({ session }: { session: Session }) {
                   data={data}
                   setNotice={setNotice}
                   reorder={(order) => {
-                    setCart(
-                      order.items.map((it) => ({
-                        key: it.dishId != null ? `dish-${it.dishId}` : `free-${it.dishName}`,
-                        dishId: it.dishId,
-                        name: it.dishName,
-                        qty: it.qty,
-                        note: it.note,
-                        minutes: it.minutes,
-                        newDish: null,
-                      })),
-                    );
+                    const byId = new Map(data.dishes.map((d) => [d.id, d]));
+                    const again = order.items.flatMap((it) => {
+                      const d = it.dishId != null ? byId.get(it.dishId) : undefined;
+                      return d
+                        ? [
+                            {
+                              key: `dish-${d.id}`,
+                              dishId: d.id,
+                              name: d.name,
+                              qty: it.qty,
+                              note: it.note,
+                              minutes: d.minutes,
+                            },
+                          ]
+                        : [];
+                    });
+                    if (again.length === 0) {
+                      setNotice("这单里的菜已经不在家里菜谱里了，重新挑几道吧。");
+                      return;
+                    }
+                    setCart(again);
                     setTab("点菜");
                     setSheetOpen(true);
                   }}
@@ -851,7 +861,7 @@ function Main({ session }: { session: Session }) {
             <p className="mb-2.5 text-base font-bold">谁点的</p>
             <p className="rounded-2xl bg-soft px-4 py-3 text-base font-semibold">
               {myName}点的
-              <span className="ml-2 text-sm font-medium text-dim">不指定谁做，谁有空谁做</span>
+              <span className="ml-2 text-sm font-medium text-dim">菜谱主人会看到，家人也能接手</span>
             </p>
           </div>
 
@@ -1986,9 +1996,31 @@ function OrderTab({
 }) {
   const [query, setQuery] = useState("");
   const [cat, setCat] = useState<"全部" | "收藏" | Category>("全部");
+  const [ownerFilter, setOwnerFilter] = useState("all");
   const [freeName, setFreeName] = useState("");
   const [openKey, setOpenKey] = useState<string | null>(null);
   const reduce = useReducedMotion();
+  const queryClient = useQueryClient();
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: ["state"] });
+  const addWish = useMutation({
+    mutationFn: (w: { name: string; category: Category }) => api.addWish(w),
+    onSuccess: (r, w) =>
+      setNotice(r.existed ? `「${w.name}」已经在想吃清单里了。` : `已加入想吃清单：${w.name}，等家人认领。`),
+    onError: (e) => setNotice(e instanceof Error ? e.message : "没加上，再试一次。"),
+    onSettled: invalidate,
+  });
+  const claimWish = useMutation({
+    mutationFn: (w: Wish) => api.claimWish({ id: w.id }),
+    onSuccess: (_r, w) => setNotice(`已收进你的拿手菜：${w.name}，家人可以点了。`),
+    onError: (e) => setNotice(e instanceof Error ? e.message : "没存上，再试一次。"),
+    onSettled: invalidate,
+  });
+  const delWish = useMutation({
+    mutationFn: (w: Wish) => api.deleteWish({ id: w.id }),
+    onSuccess: (_r, w) => setNotice(`已从想吃清单删掉：${w.name}。`),
+    onError: (e) => setNotice(e instanceof Error ? e.message : "没删掉，再试一次。"),
+    onSettled: invalidate,
+  });
 
   const scrollY = useMotionValue(0);
   useEffect(() => {
@@ -2003,7 +2035,8 @@ function OrderTab({
   const heroY = useTransform(scrollY, [0, 340], [0, 36]);
   const heroOpacity = useTransform(scrollY, [0, 340], [1, 0.55]);
 
-  const homeNames = new Set(data.dishes.map((d) => d.name));
+  const homeKeys = new Set(data.dishes.map((d) => dishKey(d.name)));
+  const wishKeys = new Set(data.wishes.map((w) => dishKey(w.name)));
   const match = (name: string, category: string, ingredients: string) =>
     (cat === "全部" || category === cat) &&
     (query.trim() === "" || name.includes(query.trim()) || ingredients.includes(query.trim()));
@@ -2012,7 +2045,7 @@ function OrderTab({
     (d) => (cat !== "收藏" || d.favorite) && match(d.name, d.category, d.ingredients),
   );
   const recommended = CATALOG.filter(
-    (c) => !homeNames.has(c.name) && cat !== "收藏" && match(c.name, c.category, c.ingredients),
+    (c) => !homeKeys.has(dishKey(c.name)) && cat !== "收藏" && match(c.name, c.category, c.ingredients),
   );
   const q = query.trim();
   const hitQuery = (c: CatalogDish) =>
@@ -2025,7 +2058,7 @@ function OrderTab({
       ? []
       : RECIPE_LIBRARY.filter(
           (c) =>
-            !homeNames.has(c.name) &&
+            !homeKeys.has(dishKey(c.name)) &&
             !CATALOG_NAMES.has(c.name) &&
             (cat === "全部" || c.category === cat) &&
             hitQuery(c),
@@ -2035,41 +2068,58 @@ function OrderTab({
     ...extraHits.map((c) => ({ c, key: `lib-${c.name}` })),
   ];
   const discoveryTitle = q
-    ? "菜谱里还搜到"
+    ? "还没人会做？想吃的加心愿"
     : cat !== "全部" && cat !== "收藏"
       ? `更多${cat}`
       : "家常推荐";
-  const groups = groupByOwner(home, members);
+  const fullGroups = groupByOwner(data.dishes, members);
+  const ownerOptions = ["all", ...fullGroups.map((g) => g.key)];
+  const ownerLabels: Record<string, string> = {
+    all: "全部",
+    ...Object.fromEntries(
+      fullGroups.map((g) => [g.key, g.key === "rest" ? "还没分人" : g.title.replace(/的菜谱$/, "")]),
+    ),
+  };
+  const ownerValue = ownerOptions.includes(ownerFilter) ? ownerFilter : "all";
+  const groups = groupByOwner(home, members).filter((g) => ownerValue === "all" || g.key === ownerValue);
   const todayPending = pending.filter((o) => o.mealDate === dateStr(new Date()));
 
   const pickRandom = () => {
-    const pool: Omit<CartItem, "qty" | "note">[] = [
-      ...data.dishes.map((d) => ({ key: `dish-${d.id}`, dishId: d.id, name: d.name, minutes: d.minutes, newDish: null })),
-      ...CATALOG.filter((c) => !homeNames.has(c.name)).map((c) => ({
-        key: `cat-${c.name}`,
-        dishId: null,
-        name: c.name,
-        minutes: c.minutes,
-        newDish: c,
-      })),
-    ];
+    const pool: Omit<CartItem, "qty" | "note">[] = data.dishes.map((d) => ({
+      key: `dish-${d.id}`,
+      dishId: d.id,
+      name: d.name,
+      minutes: d.minutes,
+    }));
     const pick = pool[Math.floor(Math.random() * pool.length)];
     if (pick) {
       addToCart(pick);
       setNotice(`随便来一道：${pick.name}，已加入点单。`);
+    } else {
+      setNotice("家里菜谱还是空的，先让会做的人加几道菜。");
     }
   };
 
   const qtyOf = (key: string) => cart.find((c) => c.key === key)?.qty ?? 0;
-  const freeMatch = useMemo(() => (freeName.trim() ? matchRecipe(freeName) : null), [freeName]);
-  const freeHit = freeMatch?.exact ? freeMatch : null;
-  const freeHits = useMemo(
-    () =>
-      freeName.trim() && !freeMatch?.exact
-        ? suggestRecipes(freeName, 3).filter((c) => normalizeName(c.name) !== normalizeName(freeName))
-        : [],
-    [freeName, freeMatch],
-  );
+
+  const submitWish = () => {
+    const name = freeName.trim();
+    if (!name) {
+      setNotice("先写个菜名。");
+      return;
+    }
+    const d = quickDish(name);
+    if (homeKeys.has(dishKey(d.name))) {
+      setNotice("这道菜家里已经有人会做，搜一下菜名就能点。");
+      return;
+    }
+    if (wishKeys.has(dishKey(d.name))) {
+      setNotice(`「${d.name}」已经在想吃清单里了。`);
+      return;
+    }
+    addWish.mutate({ name: d.name, category: d.category });
+    setFreeName("");
+  };
 
   return (
     <div>
@@ -2089,7 +2139,7 @@ function OrderTab({
               transition={{ type: "spring", stiffness: 260, damping: 24 }}
               className="text-sm font-bold tracking-wide text-white/85"
             >
-              今天 · {defaultMeal()} · 谁点都行，谁有空谁做
+              今天 · {defaultMeal()} · 点家人的拿手菜
             </motion.p>
             <h1 className="mt-2 text-4xl font-extrabold leading-tight tracking-tight">
               <SplitText text="这顿吃什么？" delay={0.08} />
@@ -2100,7 +2150,7 @@ function OrderTab({
               transition={{ type: "spring", stiffness: 260, damping: 24, delay: 0.35 }}
               className="mt-2 text-base font-medium text-white/90"
             >
-              挑几道，下单就开做。
+              挑几道想吃的，等家人回应。
             </motion.p>
             <motion.div
               initial={reduce ? false : { y: 14 }}
@@ -2114,7 +2164,7 @@ function OrderTab({
                 </Btn>
               </Magnet>
               <span className="rounded-full bg-white/20 px-3.5 py-1.5 text-sm font-bold text-white backdrop-blur">
-                共 {data.dishes.length + recommended.length} 道菜
+                拿手菜 {data.dishes.length} 道
               </span>
             </motion.div>
           </div>
@@ -2169,6 +2219,17 @@ function OrderTab({
           onChange={(v) => setCat(v as "全部" | "收藏" | Category)}
           className="no-scrollbar mt-3 flex-nowrap overflow-x-auto"
         />
+        {fullGroups.length > 1 && (
+          <PillGroup
+            label="按人看"
+            layoutId="owner-filter-pill"
+            options={ownerOptions}
+            value={ownerValue}
+            onChange={setOwnerFilter}
+            labelOf={(v) => ownerLabels[v] ?? v}
+            className="no-scrollbar mt-2 flex-nowrap overflow-x-auto"
+          />
+        )}
       </div>
 
       {groups.map((g) => (
@@ -2198,7 +2259,7 @@ function OrderTab({
                     qty={qtyOf(key)}
                     open={openKey === key}
                     onToggleOpen={() => setOpenKey(openKey === key ? null : key)}
-                    onAdd={() => addToCart({ key, dishId: d.id, name: d.name, minutes: d.minutes, newDish: null })}
+                    onAdd={() => addToCart({ key, dishId: d.id, name: d.name, minutes: d.minutes })}
                     onQty={(q) => setQty(key, q)}
                   />
                 </li>
@@ -2210,42 +2271,64 @@ function OrderTab({
 
       {discovered.length > 0 && (
         <>
-          <SectionHead
-            title={discoveryTitle}
-            sub="点过就进我家菜谱"
-          />
-          <ul className="mt-4 grid grid-cols-2 items-stretch gap-3">
-            {discovered.map(({ c, key }, i) => (
-              <li key={key} className="h-full">
-                <DishCard
-                  index={i}
-                  name={c.name}
-                  category={c.category}
-                  minutes={c.minutes}
-                  spice={c.spice}
-                  ingredients={c.ingredients}
-                  steps={c.steps}
-                  image={dishImage(undefined, c.name)}
-                  tag="推荐"
-                  qty={qtyOf(key)}
-                  open={openKey === key}
-                  onToggleOpen={() => setOpenKey(openKey === key ? null : key)}
-                  onAdd={() => addToCart({ key, dishId: null, name: c.name, minutes: c.minutes, newDish: c })}
-                  onQty={(q) => setQty(key, q)}
-                />
-              </li>
-            ))}
+          <SectionHead title={discoveryTitle} sub="想吃就加心愿，等家人认领" />
+          <ul className="mt-4 space-y-2.5">
+            {discovered.map(({ c, key }) => {
+              const wished = wishKeys.has(dishKey(c.name));
+              const img = dishImage(undefined, c.name);
+              return (
+                <li key={key}>
+                  <div className="flex items-center gap-3 rounded-[20px] bg-card p-3 shadow-sm ring-1 ring-line">
+                    {img ? (
+                      <img
+                        src={img}
+                        alt={`${c.name}成品图`}
+                        loading="lazy"
+                        decoding="async"
+                        className="size-12 shrink-0 rounded-2xl object-cover ring-1 ring-line"
+                      />
+                    ) : (
+                      <span
+                        aria-hidden
+                        className="flex size-12 shrink-0 items-center justify-center rounded-2xl text-2xl"
+                        style={{ backgroundColor: CAT_STYLE[c.category].bg }}
+                      >
+                        {dishIcon(c.name, c.category)}
+                      </span>
+                    )}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-base font-extrabold">{c.name}</span>
+                      <span className="block truncate text-sm font-medium text-dim">
+                        {c.category} · 约{c.minutes}分钟
+                      </span>
+                    </span>
+                    <Btn
+                      variant={wished ? "soft" : "outline"}
+                      ariaLabel={wished ? `${c.name}已在想吃清单` : `想吃${c.name}`}
+                      disabled={wished || addWish.isPending}
+                      onClick={() => addWish.mutate({ name: c.name, category: c.category })}
+                      className="min-h-11 shrink-0 px-4 py-2 text-sm"
+                    >
+                      {wished ? "已许愿" : "＋ 想吃"}
+                    </Btn>
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         </>
       )}
 
       {home.length === 0 && discovered.length === 0 && (
-        <p className="py-12 text-center text-lg font-medium text-dim">没找到这道菜，下面直接写菜名点。</p>
+        <p className="py-12 text-center text-lg font-medium text-dim">没找到这道菜，可以在下面写进想吃清单。</p>
       )}
 
       <Reveal className="mt-8">
         <div className="rounded-[24px] bg-card p-5 shadow-sm ring-1 ring-line">
-          <h2 className="text-xl font-extrabold tracking-tight">想吃别的？</h2>
+          <h2 className="text-xl font-extrabold tracking-tight">想吃清单</h2>
+          <p className="mt-1 text-sm font-medium leading-relaxed text-dim">
+            家里还没人会做的菜写在这里；会做的家人点「我会做」，就进他的拿手菜。
+          </p>
           <div className="mt-3 flex gap-2">
             <input
               aria-label="想吃的菜名"
@@ -2253,55 +2336,50 @@ function OrderTab({
               value={freeName}
               onChange={(e) => setFreeName(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  submitWish();
+                }
               }}
               className={`${inputCls} min-w-0 flex-1`}
             />
-            <Btn
-              className="shrink-0 px-5 py-3"
-              onClick={() => {
-                const name = freeName.trim();
-                if (!name) {
-                  setNotice("先写个菜名。");
-                  return;
-                }
-                const recipe = freeHit?.recipe ?? null;
-                const dishName = recipe ? recipe.name : name;
-                addToCart({
-                  key: `free-${dishName}`,
-                  dishId: null,
-                  name: dishName,
-                  minutes: recipe?.minutes ?? null,
-                  newDish: recipe,
-                });
-                setFreeName("");
-                setNotice(
-                  recipe ? `${dishName} 已加入点单，会带上做法。` : `${dishName} 已加入点单。`,
-                );
-              }}
-            >
-              加入点单
+            <Btn className="shrink-0 px-5 py-3" disabled={addWish.isPending} onClick={submitWish}>
+              加进清单
             </Btn>
           </div>
-          {freeHit && (
-            <p aria-live="polite" className="mt-2 text-sm font-medium leading-relaxed text-dim">
-              内置菜谱认识这道菜，下单会带上做法，做完自动收进自家菜谱。
-            </p>
-          )}
-          {freeHits.length > 0 && (
-            <div role="group" aria-label="菜名建议" aria-live="polite" className="mt-2 flex flex-wrap items-center gap-1.5">
-              <span className="text-sm font-medium text-dim">是不是：</span>
-              {freeHits.map((c) => (
-                <button
-                  key={c.name}
-                  type="button"
-                  onClick={() => setFreeName(c.name)}
-                  className="flex min-h-11 cursor-pointer items-center rounded-full bg-soft px-3.5 text-sm font-bold text-ink"
-                >
-                  {c.name}
-                </button>
+          {data.wishes.length > 0 ? (
+            <ul aria-label="想吃清单" className="mt-4 space-y-2">
+              {data.wishes.map((w) => (
+                <li key={w.id} className="flex items-center gap-2 rounded-2xl bg-soft px-3 py-2.5">
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-base font-bold">{w.name}</span>
+                    <span className="block truncate text-xs font-medium text-dim">
+                      {w.category}
+                      {w.createdBy ? ` · ${w.createdBy}想吃` : ""}
+                    </span>
+                  </span>
+                  <Btn
+                    variant="outline"
+                    ariaLabel={`我会做${w.name}，收进我的拿手菜`}
+                    disabled={claimWish.isPending}
+                    onClick={() => claimWish.mutate(w)}
+                    className="min-h-11 shrink-0 px-3.5 py-2 text-sm"
+                  >
+                    我会做
+                  </Btn>
+                  <button
+                    type="button"
+                    aria-label={`删掉愿望${w.name}`}
+                    onClick={() => delWish.mutate(w)}
+                    className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-lg font-bold text-dim"
+                  >
+                    ×
+                  </button>
+                </li>
               ))}
-            </div>
+            </ul>
+          ) : (
+            <p className="mt-4 text-sm font-medium text-dim">还没有想吃的，先许个愿吧。</p>
           )}
         </div>
       </Reveal>
@@ -2312,16 +2390,18 @@ function OrderTab({
 
 function PendingTab({
   orders,
+  me,
   goOrder,
   setNotice,
 }: {
   orders: Order[];
+  me: SessionUser;
   goOrder: () => void;
   setNotice: (s: string) => void;
 }) {
   const queryClient = useQueryClient();
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["state"] });
-  const fail = () => setNotice("没存上，再试一次。");
+  const fail = (e?: unknown) => setNotice(e instanceof Error ? e.message : "没存上，再试一次。");
   const setStatus = useMutation({
     mutationFn: (args: { id: number; status: Order["status"] }) => api.setOrderStatus(args),
     onSuccess: (_r, args) =>
@@ -2339,9 +2419,43 @@ function PendingTab({
     onError: fail,
     onSettled: invalidate,
   });
+  const claim = useMutation({
+    mutationFn: (itemId: number) => api.claimItem({ itemId }),
+    onSuccess: () => setNotice("接单了，这道菜你来做。"),
+    onError: fail,
+    onSettled: invalidate,
+  });
+  const decline = useMutation({
+    mutationFn: (itemId: number) => api.declineItem({ itemId }),
+    onSuccess: () => setNotice("知道了，这顿做不了，家人可以接手。"),
+    onError: fail,
+    onSettled: invalidate,
+  });
   const [openItem, setOpenItem] = useState<number | null>(null);
   const [openShop, setOpenShop] = useState<number | null>(null);
   const [confirmCancel, setConfirmCancel] = useState<number | null>(null);
+  const [relatedOnly, setRelatedOnly] = useState(false);
+
+  const isOwner = (it: Order["items"][number]) =>
+    it.ownerId === me.id || (it.ownerId == null && it.owner !== "" && it.owner === me.name);
+  const isCook = (it: Order["items"][number]) =>
+    it.cookId === me.id || (it.cookId == null && it.cook !== "" && it.cook === me.name);
+  const related = (it: Order["items"][number]) => isOwner(it) || isCook(it);
+  const responseText = (it: Order["items"][number]) => {
+    const ownerTag = it.owner ? `${it.owner}的拿手菜` : "";
+    const prefix = ownerTag ? `${ownerTag} · ` : "";
+    if (it.cook) {
+      const who = isCook(it) ? "你来做" : `${it.cook}来做`;
+      const handover = it.owner && it.owner !== it.cook ? `，接手${it.owner}的菜` : "";
+      return `${prefix}${who}${handover}`;
+    }
+    if (it.declined) {
+      return `${prefix}${isOwner(it) ? "你说这顿做不了" : `${it.owner || "做的人"}这顿做不了`}，等家人接手`;
+    }
+    if (it.owner) return `${prefix}${isOwner(it) ? "等你回应" : `等${it.owner}回应，也可直接接手`}`;
+    return "等家人来做";
+  };
+  const visibleOrders = relatedOnly ? orders.filter((o) => o.items.some(related)) : orders;
 
   if (orders.length === 0) {
     return (
@@ -2358,7 +2472,7 @@ function PendingTab({
         <h2 className="mt-6 text-3xl font-extrabold tracking-tight">
           <SplitText text="还没人点菜" />
         </h2>
-        <p className="mt-2 text-base text-dim">点好的单都在这儿，谁有空谁接单开做。</p>
+        <p className="mt-2 text-base text-dim">点好的单都在这儿，每道菜点「我来做」就算接单。</p>
         <Magnet className="mt-6 inline-block">
           <Btn onClick={goOrder} className="px-8 py-3.5 text-lg">
             去点菜
@@ -2374,11 +2488,32 @@ function PendingTab({
         <h2 className="text-3xl font-extrabold tracking-tight">
           <SplitText text="等着下锅" />
         </h2>
-        <span className="text-sm font-medium text-dim">{orders.length} 单</span>
+        <span className="text-sm font-medium text-dim">
+          {relatedOnly ? visibleOrders.length : orders.length} 单
+        </span>
+      </div>
+      <div className="mt-3">
+        <PillGroup
+          label="看待做的范围"
+          layoutId="pending-scope-pill"
+          options={["全部", "和我相关"]}
+          value={relatedOnly ? "和我相关" : "全部"}
+          onChange={(v) => setRelatedOnly(v === "和我相关")}
+        />
       </div>
 
+      {visibleOrders.length === 0 ? (
+        <div className="mt-6 rounded-[24px] bg-card p-5 text-center shadow-sm ring-1 ring-line">
+          <p className="text-base font-medium leading-relaxed text-dim">
+            还没有和你相关的待做菜。家人点了你的拿手菜，或者你点了「我来做」，会出现在这里。
+          </p>
+          <Btn variant="soft" onClick={() => setRelatedOnly(false)} className="mt-3 min-h-11 px-5 py-2">
+            看全部待做
+          </Btn>
+        </div>
+      ) : (
       <div className="mt-5 space-y-5">
-        {orders.map((o, oi) => {
+        {visibleOrders.map((o, oi) => {
           const doneCount = o.items.filter((i) => i.done).length;
           const shop = new Map<string, number>();
           for (const it of o.items)
@@ -2480,8 +2615,50 @@ function PendingTab({
                             {it.note ? ` · ${it.note}` : ""}
                             {it.steps ? " · 点看做法" : ""}
                           </span>
+                          {it.done ? (
+                            it.cook ? (
+                              <span className="block text-sm font-medium text-dim">
+                                {isCook(it) ? "你做的" : `${it.cook}做的`}
+                              </span>
+                            ) : null
+                          ) : (
+                            <span
+                              className={`mt-0.5 block text-sm font-bold ${
+                                it.cook ? "text-leaf" : it.declined ? "text-tomato" : "text-dim"
+                              }`}
+                            >
+                              {responseText(it)}
+                            </span>
+                          )}
                         </button>
                       </div>
+                      {!it.done && (
+                        <div className="flex flex-wrap items-center gap-2 pb-2 pl-14">
+                          {!isCook(it) && (
+                            <Btn
+                              variant={it.cook || (it.declined && !isOwner(it)) ? "outline" : "soft"}
+                              ariaLabel={`${it.cook || (it.declined && !isOwner(it)) ? "我来接手" : "我来做"}${it.dishName}`}
+                              disabled={claim.isPending}
+                              onClick={() => claim.mutate(it.id)}
+                              className="min-h-11 px-4 py-2 text-sm"
+                            >
+                              {it.cook || (it.declined && !isOwner(it)) ? "我来接手" : "我来做"}
+                            </Btn>
+                          )}
+                          {!it.declined && (isCook(it) || (isOwner(it) && !it.cook)) && (
+                            <Btn
+                              variant="ghost"
+                              ariaLabel={`这顿做不了${it.dishName}`}
+                              disabled={decline.isPending}
+                              onClick={() => decline.mutate(it.id)}
+                              className="min-h-11 px-3 py-2 text-sm text-dim"
+                            >
+                              这顿做不了
+                            </Btn>
+                          )}
+                          {isCook(it) && <span className="text-sm font-bold text-leaf">已接单</span>}
+                        </div>
+                      )}
                       <Expand open={openItem === it.id}>
                         <div className="pb-3 pl-14">
                           <RecipeSteps ingredients={it.ingredients} steps={it.steps} />
@@ -2550,7 +2727,7 @@ function PendingTab({
                         onClick={() => setStatus.mutate({ id: o.id, status: "做着呢" })}
                         className="h-13 flex-1 py-3.5 text-lg font-extrabold"
                       >
-                        接单，开做
+                        开做
                       </Btn>
                     ))}
                   {o.status === "做着呢" && (
@@ -2582,6 +2759,7 @@ function PendingTab({
           );
         })}
       </div>
+      )}
     </div>
   );
 }

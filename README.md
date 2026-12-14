@@ -16,6 +16,7 @@
   - `/api/feedback` — 许愿，用 `GITHUB_TOKEN` 自动在 `bajibaji/eat` 开 PR。
 - `migrations/0001_init.sql` — D1 建表脚本（菜谱、点单）。
 - `migrations/0002_accounts.sql` — 账号体系：用户、家庭、会话，菜谱/点单加家庭和成员归属列。
+- `migrations/0003_wishes_and_item_cooks.sql` — 想吃清单表，点单项加菜谱主人、接单人、做不了回应列。
 - `server/`、`drizzle/` — 旧空间版的存档源码，Cloudflare 部署用不到，保留备查。
 
 ## 账号与家庭

@@ -421,10 +421,10 @@ async function resolveOwner(env, user, args) {
 
 async function getState(env, _args, user) {
   const base = await sessionPayload(env, user);
-  if (user.familyId == null) return { dishes: [], orders: [], ...base };
+  if (user.familyId == null) return { dishes: [], orders: [], wishes: [], ...base };
 
   const fid = user.familyId;
-  const [d, o, i, c] = await env.DB.batch([
+  const [d, o, i, c, w] = await env.DB.batch([
     env.DB.prepare("SELECT * FROM dishes WHERE family_id = ? ORDER BY favorite DESC, id ASC").bind(fid),
     env.DB.prepare("SELECT * FROM orders WHERE family_id = ? ORDER BY id DESC LIMIT 100").bind(fid),
     env.DB.prepare(
@@ -433,11 +433,13 @@ async function getState(env, _args, user) {
     env.DB.prepare(
       "SELECT ic.* FROM ingredient_checks ic JOIN orders o ON o.id = ic.order_id WHERE o.family_id = ?",
     ).bind(fid),
+    env.DB.prepare("SELECT * FROM wishes WHERE family_id = ? ORDER BY id DESC").bind(fid),
   ]);
   const dishRows = d.results ?? [];
   const orderRows = o.results ?? [];
   const itemRows = i.results ?? [];
   const checkRows = c.results ?? [];
+  const wishRows = w.results ?? [];
 
   const times = new Map();
   for (const it of itemRows) {
@@ -456,6 +458,11 @@ async function getState(env, _args, user) {
       qty: it.qty,
       note: it.note,
       done: it.done === 1,
+      owner: it.owner || dish?.owner || "",
+      ownerId: it.owner_id ?? dish?.owner_id ?? null,
+      cook: it.cook || "",
+      cookId: it.cook_id ?? null,
+      declined: it.declined === 1,
       ingredients: dish?.ingredients ?? "",
       steps: dish?.steps ?? "",
       minutes: dish?.minutes ?? null,
@@ -498,6 +505,15 @@ async function getState(env, _args, user) {
       createdAt: new Date(r.created_at).toISOString(),
       items: itemsByOrder.get(r.id) ?? [],
       checkedIngredients: checksByOrder.get(r.id) ?? [],
+    })),
+    wishes: wishRows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      category: r.category,
+      note: r.note ?? "",
+      createdBy: r.created_by ?? "",
+      createdById: r.created_by_id ?? null,
+      createdAt: new Date(r.created_at).toISOString(),
     })),
     ...base,
   };
@@ -635,52 +651,21 @@ async function placeOrder(env, args, user) {
 
   const resolved = [];
   for (const it of rawItems) {
-    let dishName = text(it?.dishName, 30);
-    let dishId = null;
-    if (Number.isInteger(it?.dishId)) {
-      const drow = await env.DB.prepare("SELECT id, name FROM dishes WHERE id = ? AND family_id = ?")
-        .bind(it.dishId, user.familyId)
-        .first();
-      if (drow) {
-        dishId = drow.id;
-        if (!dishName) dishName = drow.name;
-      }
-    }
-    if (!dishName) continue;
-    if (dishId == null && it?.newDish) {
-      const nf = dishFields(it.newDish);
-      dishName = nf.name;
-      const existing = await env.DB.prepare(
-        "SELECT id FROM dishes WHERE family_id = ? AND name = ? AND owner_id IS ? AND owner IS ?",
-      )
-        .bind(user.familyId, nf.name, user.id, orderedBy)
-        .first();
-      if (existing) {
-        dishId = existing.id;
-      } else {
-        const row = await env.DB.prepare(
-          "INSERT INTO dishes (name, category, ingredients, steps, minutes, spice, owner, owner_id, favorite, image, created_at, family_id) VALUES (?,?,?,?,?,?,?,?,0,?,?,?)",
-        )
-          .bind(
-            nf.name,
-            nf.category,
-            nf.ingredients,
-            nf.steps,
-            nf.minutes,
-            nf.spice,
-            orderedBy,
-            user.id,
-            nf.image ?? "",
-            Date.now(),
-            user.familyId,
-          )
-          .run();
-        dishId = row.meta.last_row_id;
-      }
+    const dishId = Number.isInteger(it?.dishId) ? it.dishId : 0;
+    if (!dishId) throw new HttpError(400, "点菜只能点家里菜谱里的拿手菜。");
+    const drow = await env.DB.prepare(
+      "SELECT id, name, owner, owner_id FROM dishes WHERE id = ? AND family_id = ?",
+    )
+      .bind(dishId, user.familyId)
+      .first();
+    if (!drow) {
+      throw new HttpError(404, `「${text(it?.dishName, 30) || "这道菜"}」已经不在家里菜谱里了，回点菜页重新选。`);
     }
     resolved.push({
-      dishId,
-      dishName,
+      dishId: drow.id,
+      dishName: drow.name,
+      owner: drow.owner || "",
+      ownerId: drow.owner_id ?? null,
       qty: intIn(it?.qty, 1, 9, 1),
       note: text(it?.note, 60),
     });
@@ -696,11 +681,116 @@ async function placeOrder(env, args, user) {
   await env.DB.batch(
     resolved.map((it) =>
       env.DB.prepare(
-        "INSERT INTO order_items (order_id, dish_id, dish_name, qty, note, done) VALUES (?,?,?,?,?,0)",
-      ).bind(orderId, it.dishId, it.dishName, it.qty, it.note),
+        "INSERT INTO order_items (order_id, dish_id, dish_name, qty, note, done, owner, owner_id) VALUES (?,?,?,?,?,0,?,?)",
+      ).bind(orderId, it.dishId, it.dishName, it.qty, it.note, it.owner, it.ownerId),
     ),
   );
   return { id: orderId };
+}
+
+async function addWish(env, args, user) {
+  const name = text(args?.name, 30);
+  if (!name) throw new HttpError(400, "先写个菜名。");
+  const category = CATEGORIES.includes(args?.category) ? args.category : "荤菜";
+  const existing = await env.DB.prepare("SELECT id FROM wishes WHERE family_id = ? AND name = ?")
+    .bind(user.familyId, name)
+    .first();
+  if (existing) return { id: existing.id, existed: true };
+  const row = await env.DB.prepare(
+    "INSERT INTO wishes (family_id, name, category, note, created_by, created_by_id, created_at) VALUES (?,?,?,?,?,?,?)",
+  )
+    .bind(user.familyId, name, category, text(args?.note, 60), user.name, user.id, Date.now())
+    .run();
+  return { id: row.meta.last_row_id, existed: false };
+}
+
+async function deleteWish(env, args, user) {
+  const id = intIn(args?.id, 1, Number.MAX_SAFE_INTEGER, 0);
+  if (!id) throw new HttpError(400, "找不到这个愿望。");
+  const row = await env.DB.prepare("SELECT id FROM wishes WHERE id = ? AND family_id = ?")
+    .bind(id, user.familyId)
+    .first();
+  if (!row) throw new HttpError(404, "这个愿望已经不在了。");
+  await env.DB.prepare("DELETE FROM wishes WHERE id = ? AND family_id = ?").bind(id, user.familyId).run();
+  return { ok: true };
+}
+
+async function claimWish(env, args, user) {
+  const id = intIn(args?.id, 1, Number.MAX_SAFE_INTEGER, 0);
+  if (!id) throw new HttpError(400, "找不到这个愿望。");
+  const wish = await env.DB.prepare("SELECT id, name, category FROM wishes WHERE id = ? AND family_id = ?")
+    .bind(id, user.familyId)
+    .first();
+  if (!wish) throw new HttpError(404, "这个愿望已经不在了。");
+  let dishId;
+  let existed = false;
+  const dup = await env.DB.prepare(
+    "SELECT id FROM dishes WHERE family_id = ? AND name = ? AND owner_id IS ? AND owner IS ?",
+  )
+    .bind(user.familyId, wish.name, user.id, user.name)
+    .first();
+  if (dup) {
+    dishId = dup.id;
+    existed = true;
+  } else {
+    const row = await env.DB.prepare(
+      "INSERT INTO dishes (name, category, ingredients, steps, minutes, spice, owner, owner_id, favorite, image, created_at, family_id) VALUES (?,?,?,?,?,?,?,?,0,?,?,?)",
+    )
+      .bind(
+        wish.name,
+        CATEGORIES.includes(wish.category) ? wish.category : "荤菜",
+        "",
+        "",
+        0,
+        -1,
+        user.name,
+        user.id,
+        "",
+        Date.now(),
+        user.familyId,
+      )
+      .run();
+    dishId = row.meta.last_row_id;
+  }
+  await env.DB.prepare("DELETE FROM wishes WHERE id = ? AND family_id = ?").bind(id, user.familyId).run();
+  return { dishId, name: wish.name, existed };
+}
+
+async function claimItem(env, args, user) {
+  const itemId = intIn(args?.itemId, 1, Number.MAX_SAFE_INTEGER, 0);
+  if (!itemId) throw new HttpError(400, "找不到这道菜。");
+  const item = await env.DB.prepare(
+    "SELECT oi.id, o.status FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE oi.id = ? AND o.family_id = ?",
+  )
+    .bind(itemId, user.familyId)
+    .first();
+  if (!item) throw new HttpError(404, "这道菜已经不在这单里了。");
+  if (item.status === "开饭了" || item.status === "已取消") throw new HttpError(400, "这单已经结束了。");
+  await env.DB.prepare("UPDATE order_items SET cook = ?, cook_id = ?, declined = 0 WHERE id = ?")
+    .bind(user.name, user.id, itemId)
+    .run();
+  return { ok: true };
+}
+
+async function declineItem(env, args, user) {
+  const itemId = intIn(args?.itemId, 1, Number.MAX_SAFE_INTEGER, 0);
+  if (!itemId) throw new HttpError(400, "找不到这道菜。");
+  const item = await env.DB.prepare(
+    "SELECT oi.id, oi.owner_id, oi.cook_id, o.status FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE oi.id = ? AND o.family_id = ?",
+  )
+    .bind(itemId, user.familyId)
+    .first();
+  if (!item) throw new HttpError(404, "这道菜已经不在这单里了。");
+  if (item.status === "开饭了" || item.status === "已取消") throw new HttpError(400, "这单已经结束了。");
+  const ownerId = item.owner_id == null ? null : Number(item.owner_id);
+  const cookId = item.cook_id == null ? null : Number(item.cook_id);
+  if (ownerId !== user.id && cookId !== user.id) {
+    throw new HttpError(403, "只有这道菜的主人或接单的人能说这顿做不了。");
+  }
+  await env.DB.prepare("UPDATE order_items SET declined = 1, cook = '', cook_id = NULL WHERE id = ?")
+    .bind(itemId)
+    .run();
+  return { ok: true };
 }
 
 async function setOrderStatus(env, args, user) {
@@ -792,6 +882,9 @@ async function updateMe(env, args, user) {
         user.familyId,
         user.id,
       ),
+      env.DB.prepare("UPDATE order_items SET owner = ? WHERE owner_id = ?").bind(name, user.id),
+      env.DB.prepare("UPDATE order_items SET cook = ? WHERE cook_id = ?").bind(name, user.id),
+      env.DB.prepare("UPDATE wishes SET created_by = ? WHERE created_by_id = ?").bind(name, user.id),
     );
   }
   await env.DB.batch(batch);
@@ -872,6 +965,11 @@ const ACTIONS = {
   deleteDish,
   toggleFavorite,
   placeOrder,
+  addWish,
+  deleteWish,
+  claimWish,
+  claimItem,
+  declineItem,
   setOrderStatus,
   toggleItemDone,
   rateOrder,

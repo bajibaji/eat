@@ -25,10 +25,25 @@ export type OrderItem = {
   qty: number;
   note: string;
   done: boolean;
+  owner: string;
+  ownerId: number | null;
+  cook: string;
+  cookId: number | null;
+  declined: boolean;
   ingredients: string;
   steps: string;
   minutes: number | null;
   image: string;
+};
+
+export type Wish = {
+  id: number;
+  name: string;
+  category: Category;
+  note: string;
+  createdBy: string;
+  createdById: number | null;
+  createdAt: string;
 };
 
 export type Order = {
@@ -74,6 +89,7 @@ export type Session = { user: SessionUser; family: FamilyInfo | null; members: M
 export type State = {
   dishes: Dish[];
   orders: Order[];
+  wishes: Wish[];
   family: FamilyInfo | null;
   members: Member[];
   user: SessionUser;
@@ -90,8 +106,6 @@ export type DishInput = {
   owner?: string;
   image?: string;
 };
-
-export type NewDishInput = Omit<DishInput, "image"> & { image?: string };
 
 export class ApiError extends Error {
   code: string;
@@ -179,13 +193,19 @@ export const api = {
     orderedBy: string;
     note: string;
     items: {
-      dishId: number | null;
+      dishId: number;
       dishName: string;
       qty: number;
       note: string;
-      newDish: NewDishInput | null;
     }[];
   }) => rpc<{ id: number }>("placeOrder", args),
+  addWish: (args: { name: string; category?: Category; note?: string }) =>
+    rpc<{ id: number; existed: boolean }>("addWish", args),
+  deleteWish: (args: { id: number }) => rpc<{ ok: true }>("deleteWish", args),
+  claimWish: (args: { id: number }) =>
+    rpc<{ dishId: number; name: string; existed: boolean }>("claimWish", args),
+  claimItem: (args: { itemId: number }) => rpc<{ ok: true }>("claimItem", args),
+  declineItem: (args: { itemId: number }) => rpc<{ ok: true }>("declineItem", args),
   setOrderStatus: (args: { id: number; status: OrderStatus }) => rpc<{ ok: true }>("setOrderStatus", args),
   toggleItemDone: (args: { itemId: number; done: boolean }) => rpc<{ ok: true }>("toggleItemDone", args),
   rateOrder: (args: { id: number; rating: number }) => rpc<{ ok: true }>("rateOrder", args),

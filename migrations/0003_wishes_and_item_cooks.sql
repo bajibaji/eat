@@ -1,0 +1,18 @@
+ALTER TABLE order_items ADD COLUMN owner TEXT NOT NULL DEFAULT '';
+ALTER TABLE order_items ADD COLUMN owner_id INTEGER;
+ALTER TABLE order_items ADD COLUMN cook TEXT NOT NULL DEFAULT '';
+ALTER TABLE order_items ADD COLUMN cook_id INTEGER;
+ALTER TABLE order_items ADD COLUMN declined INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS wishes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  family_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT '荤菜',
+  note TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_by_id INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_wishes_family ON wishes (family_id);
