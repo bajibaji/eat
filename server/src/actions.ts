@@ -19,12 +19,9 @@ const dishFields = {
   category,
   ingredients: z.string().trim().max(500).default(""),
   steps: z.string().trim().max(1500).default(""),
-  // 用时 0 = 还没填，不编一个数；辣度 -1 = 还没填，不等于不辣
-  minutes: z.number().int().min(0).max(600).default(20),
-  spice: z.number().int().min(-1).max(3).default(0),
+  minutes: z.number().int().min(1).max(600).default(20),
+  spice: z.number().int().min(0).max(3).default(0),
   owner: z.string().trim().max(12).default(""),
-  // 做法来源：catalog 表示内置菜谱带出的参考做法
-  stepsSource: z.enum(["", "catalog"]).default(""),
 };
 
 const dishOut = z.object({
@@ -36,7 +33,6 @@ const dishOut = z.object({
   minutes: z.number(),
   spice: z.number(),
   owner: z.string(),
-  stepsSource: z.string(),
   favorite: z.boolean(),
   timesOrdered: z.number(),
 });
@@ -61,20 +57,9 @@ const orderOut = z.object({
       ingredients: z.string(),
       steps: z.string(),
       minutes: z.number().nullable(),
-      // 这道菜是谁的拿手菜（从菜谱带来时有，自由点的没有）
-      owner: z.string(),
-      stepsSource: z.string(),
     }),
   ),
   checkedIngredients: z.array(z.string()),
-});
-
-const wishOut = z.object({
-  id: z.number(),
-  name: z.string(),
-  wantedBy: z.string(),
-  note: z.string(),
-  createdAt: z.string(),
 });
 
 async function loadState(ctx: Ctx) {
@@ -93,10 +78,6 @@ async function loadState(ctx: Ctx) {
     .from(schema.orderItems)
     .orderBy(asc(schema.orderItems.id));
   const checkRows = await db.select().from(schema.ingredientChecks);
-  const wishRows = await db
-    .select()
-    .from(schema.wishes)
-    .orderBy(asc(schema.wishes.id));
 
   const dishById = new Map(dishRows.map((d) => [d.id, d]));
   const times = new Map<number, number>();
@@ -114,7 +95,6 @@ async function loadState(ctx: Ctx) {
       minutes: d.minutes,
       spice: d.spice,
       owner: d.owner,
-      stepsSource: d.stepsSource,
       favorite: d.favorite === 1,
       timesOrdered: times.get(d.id) ?? 0,
     })),
@@ -138,25 +118,14 @@ async function loadState(ctx: Ctx) {
             qty: it.qty,
             note: it.note,
             done: it.done === 1,
-            // 下单时带了菜谱快照就用快照（点菜库的菜），否则用菜谱里的做法
-            ingredients: it.ingredients !== "" ? it.ingredients : (dish?.ingredients ?? ""),
-            steps: it.steps !== "" ? it.steps : (dish?.steps ?? ""),
-            minutes:
-              it.minutes ?? (dish && dish.minutes > 0 ? dish.minutes : null),
-            owner: dish?.owner ?? "",
-            stepsSource: it.steps !== "" ? "catalog" : (dish?.stepsSource ?? ""),
+            ingredients: dish?.ingredients ?? "",
+            steps: dish?.steps ?? "",
+            minutes: dish?.minutes ?? null,
           };
         }),
       checkedIngredients: checkRows
         .filter((c) => c.orderId === o.id && c.checked === 1)
         .map((c) => c.ingredient),
-    })),
-    wishes: wishRows.map((w) => ({
-      id: w.id,
-      name: w.name,
-      wantedBy: w.wantedBy,
-      note: w.note,
-      createdAt: w.createdAt.toISOString(),
     })),
   };
 }
@@ -164,7 +133,6 @@ async function loadState(ctx: Ctx) {
 const stateResponse = z.object({
   dishes: z.array(dishOut),
   orders: z.array(orderOut),
-  wishes: z.array(wishOut),
 });
 const okResponse = z.object({ ok: z.literal(true) });
 
@@ -177,67 +145,15 @@ export const Actions = {
   }),
 
   addDish: defineAction({
-    description: "往我家菜谱里加一道菜。同一个人同名已有会报错；不同人同名各存各的。",
+    description: "往我家菜谱里加一道菜。",
     request: z.object(dishFields),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      const dup = await db
-        .select({ id: schema.dishes.id })
-        .from(schema.dishes)
-        .where(and(eq(schema.dishes.owner, args.owner), eq(schema.dishes.name, args.name)));
-      if (dup.length > 0) {
-        throw new Error(
-          args.owner
-            ? `${args.owner}已经有「${args.name}」了，不用再加一遍。`
-            : `未署名的菜谱里已经有「${args.name}」了。`,
-        );
-      }
       const [row] = await db.insert(schema.dishes).values(args).returning();
       if (!row) throw new Error("加菜失败，再试一次");
       ctx.invalidateQueries();
       return { id: row.id };
-    },
-  }),
-
-  batchAddDishes: defineAction({
-    description:
-      "一次把多道菜批量加进菜谱：同一个人同名已有的跳过并回报，不同人同名不算重复、各存各的。",
-    request: z.object({
-      dishes: z.array(z.object(dishFields)).min(1, "至少报一道菜").max(30, "一次最多30道"),
-    }),
-    response: z.object({
-      added: z.array(z.string()),
-      skipped: z.array(z.string()),
-    }),
-    async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      const existing = await db
-        .select({ name: schema.dishes.name, owner: schema.dishes.owner })
-        .from(schema.dishes);
-      const key = (owner: string, name: string) => `${owner}\n${name}`;
-      const have = new Set(existing.map((d) => key(d.owner, d.name)));
-      const added: string[] = [];
-      const skipped: string[] = [];
-      const fresh: (typeof args.dishes)[number][] = [];
-      for (const d of args.dishes) {
-        if (have.has(key(d.owner, d.name))) {
-          skipped.push(d.name);
-        } else {
-          have.add(key(d.owner, d.name));
-          fresh.push(d);
-          added.push(d.name);
-        }
-      }
-      if (fresh.length > 0) {
-        const statements: BatchItem<"sqlite">[] = fresh.map((d) =>
-          db.insert(schema.dishes).values(d),
-        );
-        const [first, ...rest] = statements;
-        if (first) await db.batch([first, ...rest]);
-      }
-      ctx.invalidateQueries();
-      return { added, skipped };
     },
   }),
 
@@ -248,13 +164,6 @@ export const Actions = {
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
       const db = ctx.db<typeof schema>();
       const { id, ...fields } = args;
-      const dup = await db
-        .select({ id: schema.dishes.id })
-        .from(schema.dishes)
-        .where(and(eq(schema.dishes.owner, fields.owner), eq(schema.dishes.name, fields.name)));
-      if (dup.some((d) => d.id !== id)) {
-        throw new Error(`「${fields.name}」在${fields.owner || "未署名"}的菜谱里已经有了。`);
-      }
       await db.update(schema.dishes).set(fields).where(eq(schema.dishes.id, id));
       ctx.invalidateQueries();
       return { ok: true };
@@ -290,7 +199,7 @@ export const Actions = {
 
   placeOrder: defineAction({
     description:
-      "下一张点单：谁点的、哪天哪顿、点哪些菜（不指定谁做，谁有空谁做）。点内置菜库的菜会把参考做法快照到这单上，不会因此算成点单人会做这道菜、也不进谁的菜谱。",
+      "下一张点单：谁点的、哪天哪顿、点哪些菜（不指定谁做，谁有空谁做）。推荐菜带菜谱一起传，会自动加入点单人的菜谱。",
     request: z.object({
       mealDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
       meal,
@@ -303,7 +212,7 @@ export const Actions = {
             dishName: z.string().trim().min(1).max(30),
             qty: z.number().int().min(1).max(9).default(1),
             note: z.string().trim().max(60).default(""),
-            // 点菜库的菜时带上参考做法，只快照到这单，不落菜谱
+            // 推荐菜首次点选时带上菜谱，落库进我家菜谱
             newDish: z.object(dishFields).nullable().default(null),
           }),
         )
@@ -313,6 +222,31 @@ export const Actions = {
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+
+      // 推荐菜先入我家菜谱（同名已有则复用）
+      const existing = await db.select().from(schema.dishes);
+      const byName = new Map(existing.map((d) => [d.name, d.id]));
+      const resolved: { dishId: number | null; dishName: string; qty: number; note: string }[] = [];
+      for (const it of args.items) {
+        let dishId = it.dishId;
+        if (dishId == null && it.newDish) {
+          const found = byName.get(it.newDish.name);
+          if (found != null) {
+            dishId = found;
+          } else {
+            // 第一次点的推荐菜进点单人的菜谱
+            const [row] = await db
+              .insert(schema.dishes)
+              .values({ ...it.newDish, owner: it.newDish.owner || args.orderedBy })
+              .returning();
+            if (row) {
+              dishId = row.id;
+              byName.set(row.name, row.id);
+            }
+          }
+        }
+        resolved.push({ dishId, dishName: it.dishName, qty: it.qty, note: it.note });
+      }
 
       const [order] = await db
         .insert(schema.orders)
@@ -326,20 +260,8 @@ export const Actions = {
         .returning();
       if (!order) throw new Error("下单失败，再试一次");
 
-      const statements: BatchItem<"sqlite">[] = args.items.map((it) =>
-        db.insert(schema.orderItems).values({
-          orderId: order.id,
-          dishId: it.dishId,
-          dishName: it.dishName,
-          qty: it.qty,
-          note: it.note,
-          ingredients: it.dishId == null && it.newDish ? it.newDish.ingredients : "",
-          steps: it.dishId == null && it.newDish ? it.newDish.steps : "",
-          minutes:
-            it.dishId == null && it.newDish && it.newDish.minutes > 0
-              ? it.newDish.minutes
-              : null,
-        }),
+      const statements: BatchItem<"sqlite">[] = resolved.map((it) =>
+        db.insert(schema.orderItems).values({ orderId: order.id, ...it }),
       );
       const [first, ...rest] = statements;
       if (first) await db.batch([first, ...rest]);
@@ -451,72 +373,6 @@ export const Actions = {
       }
       ctx.invalidateQueries();
       return { ok: true };
-    },
-  }),
-
-  addWish: defineAction({
-    description: "把一道想吃、但还没人会做的菜记到想吃清单。只是想吃，不算谁会做。",
-    request: z.object({
-      name: z.string().trim().min(1, "先写个菜名").max(30),
-      wantedBy: personName,
-      note: z.string().trim().max(100).default(""),
-    }),
-    response: z.object({ id: z.number() }),
-    async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      const [row] = await db.insert(schema.wishes).values(args).returning();
-      if (!row) throw new Error("没记上，再试一次");
-      ctx.invalidateQueries();
-      return { id: row.id };
-    },
-  }),
-
-  deleteWish: defineAction({
-    description: "把一道菜从想吃清单划掉（不想吃了，或者记错了）。",
-    request: z.object({ id: z.number().int() }),
-    response: okResponse,
-    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
-      const db = ctx.db<typeof schema>();
-      await db.delete(schema.wishes).where(eq(schema.wishes.id, args.id));
-      ctx.invalidateQueries();
-      return { ok: true };
-    },
-  }),
-
-  claimWish: defineAction({
-    description:
-      "认领想吃清单里的一道菜：认领人会做，进认领人的菜谱（有内置做法带参考做法，没有就先只存名字），清单里划掉。认领人已有同名菜则只划掉清单。",
-    request: z.object({
-      id: z.number().int(),
-      owner: personName,
-      dish: z.object(dishFields).nullable().default(null),
-    }),
-    response: z.object({ added: z.boolean() }),
-    async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      const [wish] = await db
-        .select()
-        .from(schema.wishes)
-        .where(eq(schema.wishes.id, args.id));
-      if (!wish) throw new Error("这道想吃的菜已经不在清单里了。");
-      let added = false;
-      if (args.dish) {
-        const dup = await db
-          .select({ id: schema.dishes.id })
-          .from(schema.dishes)
-          .where(
-            and(eq(schema.dishes.owner, args.owner), eq(schema.dishes.name, args.dish.name)),
-          );
-        if (dup.length === 0) {
-          await db
-            .insert(schema.dishes)
-            .values({ ...args.dish, owner: args.owner });
-          added = true;
-        }
-      }
-      await db.delete(schema.wishes).where(eq(schema.wishes.id, args.id));
-      ctx.invalidateQueries();
-      return { added };
     },
   }),
 
