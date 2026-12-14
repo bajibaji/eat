@@ -60,6 +60,18 @@ export const UPDATES: UpdateEntry[] = [
       "补好的清单已推到 bajibaji/eat 的 main，Cloudflare 重新部署即可",
     ],
   },
+  {
+    version: "2026-12-14-v13",
+    asked: [
+      "反馈不要点一下跳去 GitHub 手动建：在应用里填完确认提交，就自动在 eat 仓库生成 PR 条目",
+      "自动生成 PR 用 Cloudflare 的接口实现，GitHub 令牌放 Cloudflare 的密钥里，不要写进代码",
+    ],
+    changed: [
+      "反馈改成应用内直接提交：填好标题和情况点「确认提交」，Cloudflare 上的接口会自动在 eat 仓库建一个分支、把反馈写成一条 PR，提交完当场给你 PR 链接，不用再跳 GitHub 页面点创建",
+      "令牌只存在 Cloudflare 的密钥设置里（密钥名 GITHUB_TOKEN），代码和仓库里都没有；在 Cloudflare 里把这个密钥填好之前，反馈提交会提示接口还没配好，不会假装提交成功",
+      "改好的成品已推到 bajibaji/eat 的 main，Cloudflare 会自动重新部署",
+    ],
+  },
 ];
 
 export const LATEST_VERSION = UPDATES[UPDATES.length - 1]?.version ?? "";

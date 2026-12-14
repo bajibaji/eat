@@ -7,7 +7,7 @@
 本仓库已连到 Cloudflare 的 Worker 项目 `eat`，部署命令 `npx wrangler deploy`，推到 main 就会自动部署。Cloudflare 的构建步骤会跑 `npm run build`：成品已构建好放在 `public/` 里，`package.json` 的 build 脚本只校验成品文件在不在，不从源码重新构建（缺了这个脚本，2026-12-14 的一次构建报 `Missing script: "build"` 失败）。
 
 - `public/` — 构建好的成品站（静态文件）。26 张菜品图以 data URI 内联在 JS 里，所以仓库里没有单独的图片文件。
-- `worker.js` — 部署入口：普通访问发 `public/` 的静态文件；`/actions` 数据请求转发回数据后端。
+- `worker.js` — 部署入口：普通访问发 `public/` 的静态文件；`/actions` 数据请求转发回数据后端；`/api/feedback` 用 Cloudflare 密钥 `GITHUB_TOKEN` 自动在本仓库生成反馈 PR（见下面「反馈问题」一节）。
 - `wrangler.jsonc` — Worker 配置（name=eat，assets 指向 `./public`）。
 - `client/`、`server/`、`drizzle/` — 应用源码（Muse 空间版的同一份代码；菜品原图在空间里，仓库源码不带二进制图）。
 
@@ -23,6 +23,15 @@
 菜谱和点单数据保存在 Muse 空间的数据库里，没有搬家：两台手机在空间里打开，看到的是同一份。
 Cloudflare 版要共用同一份数据，需要在 `worker.js` 顶部把 `BACKEND` 填成空间的公开访问地址，`/actions` 就会转发回去；没填之前 Cloudflare 版的数据接口返回 503，页面功能以空间版为准。
 
-## 反馈问题
+## 反馈问题（自动生成 PR）
 
-应用里点「反馈问题」，填好标题和情况后点提交，会打开 GitHub 并把内容预填好；以本人登录点一下创建，就在本仓库记一条带 `feedback` 标签的 Issue。
+应用里点「反馈问题」，填好标题和情况点「确认提交」，页面把内容 POST 到本站的 `/api/feedback`；`worker.js` 收到后用 GitHub 令牌调 GitHub API，在本仓库自动建一个 `feedback/…` 分支、把反馈写成 `feedback/` 下的一个 Markdown 文件、再开一个 PR。提交的人不用跳 GitHub 页面，提交完当场拿到 PR 链接。PR 以令牌所属账号（bajibaji）的名义创建。
+
+### 需要在 Cloudflare 设置的密钥（只做一次）
+
+令牌不写进任何代码，只存 Cloudflare 的加密密钥里：
+
+1. 在 GitHub 生成令牌：GitHub 头像 → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token。Resource owner 选 `bajibaji`，Repository access 只选 `eat`，权限给两项：Contents（Read and write）、Pull requests（Read and write）。生成后复制令牌（只显示一次）。
+2. 在 Cloudflare 控制台打开 Worker 项目 `eat` → Settings（设置）→ Variables and Secrets（变量和机密）→ Add（添加）：类型选 Secret（机密），名称填 `GITHUB_TOKEN`，值粘贴上一步的令牌，保存并部署。
+
+没配这个密钥时，`/api/feedback` 返回 503，应用里会提示「反馈接口还没配好」，不会假装提交成功。

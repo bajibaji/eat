@@ -856,7 +856,7 @@ export function App() {
         setNotice={setNotice}
       />
 
-      {/* 反馈问题：填好后跳 GitHub，在 bajibaji/eat 仓库建一条 Issue */}
+      {/* 反馈问题：填好确认提交，Cloudflare 接口自动在 bajibaji/eat 生成 PR */}
       <FeedbackSheet open={feedbackOpen} onClose={() => setFeedbackOpen(false)} page={tab} />
 
       {/* 更新公告：没看过的更新合并展示，关掉才记已看 */}
@@ -910,76 +910,151 @@ export function App() {
 
 /* ---------- 反馈问题 ---------- */
 
+/* 提交后由 Cloudflare 上的 eat Worker 接口（worker.js 里的 /api/feedback）拿密钥
+   自动在 bajibaji/eat 建分支和 PR，不跳 GitHub 页面。接口地址相对当前站点：
+   Cloudflare 版同源命中 Worker；空间版没有这个接口，会如实提示提交失败。 */
+const FEEDBACK_API = "api/feedback";
+
+type FeedbackPhase =
+  | { kind: "edit" }
+  | { kind: "sending" }
+  | { kind: "done"; prNumber: number; prUrl: string }
+  | { kind: "error"; message: string };
+
 function FeedbackSheet({ open, onClose, page }: { open: boolean; onClose: () => void; page: string }) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
+  const [phase, setPhase] = useState<FeedbackPhase>({ kind: "edit" });
   const ready = title.trim() !== "" && body.trim() !== "";
-  /* 预填 Issue 链接：正文带问题内容、当前页面、版本号、设备信息；整条链接压在 2000 字以内 */
-  const href = (() => {
-    if (!ready) return undefined;
-    const meta = `\n\n——\n页面：${page}\n版本：${LATEST_VERSION}\n设备：${navigator.userAgent}\n屏幕：${window.screen.width}×${window.screen.height}`;
-    const build = (desc: string) =>
-      `https://github.com/bajibaji/eat/issues/new?title=${encodeURIComponent(title.trim())}&body=${encodeURIComponent(
-        desc + meta,
-      )}&labels=feedback`;
-    let desc = body.trim();
-    let url = build(desc);
-    while (url.length >= 2000 && desc.length > 0) {
-      desc = desc.slice(0, Math.max(0, desc.length - 100));
-      url = build(desc);
+
+  const submit = async () => {
+    if (!ready || phase.kind === "sending") return;
+    setPhase({ kind: "sending" });
+    try {
+      const res = await fetch(FEEDBACK_API, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          title: title.trim(),
+          body: body.trim(),
+          page,
+          version: LATEST_VERSION,
+          userAgent: navigator.userAgent,
+          screen: `${window.screen.width}×${window.screen.height}`,
+        }),
+      });
+      const data: unknown = await res.json().catch(() => null);
+      const rec = data && typeof data === "object" ? (data as Record<string, unknown>) : {};
+      if (res.ok && rec.ok === true && typeof rec.prUrl === "string") {
+        setPhase({
+          kind: "done",
+          prNumber: typeof rec.prNumber === "number" ? rec.prNumber : 0,
+          prUrl: rec.prUrl,
+        });
+        return;
+      }
+      const message =
+        typeof rec.error === "string" && rec.error
+          ? rec.error
+          : `提交没成功（${res.status}），检查一下网络再试。`;
+      setPhase({ kind: "error", message });
+    } catch {
+      setPhase({
+        kind: "error",
+        message: "没连上反馈接口。Cloudflare 版才能直接提交，确认你打开的是 Cloudflare 部署的那个站点。",
+      });
     }
-    return url;
-  })();
+  };
+
+  const close = () => {
+    onClose();
+    if (phase.kind === "done") {
+      setTitle("");
+      setBody("");
+    }
+    if (phase.kind !== "sending") setPhase({ kind: "edit" });
+  };
+
   return (
-    <Sheet open={open} onClose={onClose} title="反馈问题">
+    <Sheet open={open} onClose={close} title="反馈问题">
       <div className="space-y-4">
-        <p className="text-base font-medium text-dim">
-          写下遇到的问题，点提交会打开 GitHub，标题和内容都替你填好；你在那边点一下创建，就以你登录的账号在 eat
-          仓库里记一条。
-        </p>
-        <div>
-          <label htmlFor="fb-title" className="mb-1.5 block text-base font-bold">
-            标题
-          </label>
-          <input
-            id="fb-title"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="一句话说清问题"
-            maxLength={80}
-            className={inputCls}
-          />
-        </div>
-        <div>
-          <label htmlFor="fb-body" className="mb-1.5 block text-base font-bold">
-            具体情况
-          </label>
-          <textarea
-            id="fb-body"
-            value={body}
-            onChange={(e) => setBody(e.target.value)}
-            placeholder="在哪一页、点了什么、出现什么问题…"
-            maxLength={1000}
-            rows={5}
-            className={`${inputCls} resize-none`}
-          />
-        </div>
-        <a
-          href={href}
-          target="_blank"
-          rel="noreferrer"
-          aria-label="去 GitHub 提交反馈"
-          aria-disabled={!ready}
-          onClick={(e) => {
-            if (!ready) e.preventDefault();
-          }}
-          className={`flex min-h-12 items-center justify-center rounded-full text-lg font-extrabold text-white transition-opacity ${
-            ready ? "bg-tomato shadow-[0_10px_24px_-10px_rgba(108,43,217,0.7)]" : "cursor-not-allowed bg-dim opacity-50"
-          }`}
-        >
-          去 GitHub 提交
-        </a>
-        {!ready && <p className="text-center text-sm font-medium text-dim">标题和具体情况都填上才能提交。</p>}
+        {phase.kind === "done" ? (
+          <>
+            <p className="text-base font-medium text-ink">
+              提交好了，已经在 eat 仓库自动生成 PR{phase.prNumber > 0 ? ` #${phase.prNumber}` : ""}，不用再去
+              GitHub 点什么。
+            </p>
+            <a
+              href={phase.prUrl}
+              target="_blank"
+              rel="noreferrer"
+              aria-label="查看刚生成的 PR"
+              className="flex min-h-12 items-center justify-center rounded-full bg-soft text-lg font-extrabold text-tomato"
+            >
+              查看这条 PR
+            </a>
+            <button
+              type="button"
+              onClick={close}
+              aria-label="完成，关闭反馈"
+              className="flex min-h-12 w-full items-center justify-center rounded-full bg-tomato text-lg font-extrabold text-white shadow-[0_10px_24px_-10px_rgba(108,43,217,0.7)]"
+            >
+              完成
+            </button>
+          </>
+        ) : (
+          <>
+            <p className="text-base font-medium text-dim">
+              写下遇到的问题，点确认提交就会自动在 eat 仓库生成一条 PR，不用跳去 GitHub 手动建。
+            </p>
+            <div>
+              <label htmlFor="fb-title" className="mb-1.5 block text-base font-bold">
+                标题
+              </label>
+              <input
+                id="fb-title"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="一句话说清问题"
+                maxLength={80}
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label htmlFor="fb-body" className="mb-1.5 block text-base font-bold">
+                具体情况
+              </label>
+              <textarea
+                id="fb-body"
+                value={body}
+                onChange={(e) => setBody(e.target.value)}
+                placeholder="在哪一页、点了什么、出现什么问题…"
+                maxLength={1000}
+                rows={5}
+                className={`${inputCls} resize-none`}
+              />
+            </div>
+            {phase.kind === "error" && (
+              <p role="alert" className="text-base font-medium text-tomato-deep">
+                {phase.message}
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={() => void submit()}
+              disabled={!ready || phase.kind === "sending"}
+              aria-label="确认提交反馈，自动生成 PR"
+              className={`flex min-h-12 w-full items-center justify-center rounded-full text-lg font-extrabold text-white transition-opacity ${
+                ready && phase.kind !== "sending"
+                  ? "bg-tomato shadow-[0_10px_24px_-10px_rgba(108,43,217,0.7)]"
+                  : "cursor-not-allowed bg-dim opacity-50"
+              }`}
+            >
+              {phase.kind === "sending" ? "正在提交…" : phase.kind === "error" ? "再试一次" : "确认提交"}
+            </button>
+            {!ready && <p className="text-center text-sm font-medium text-dim">标题和具体情况都填上才能提交。</p>}
+          </>
+        )}
       </div>
     </Sheet>
   );
