@@ -50,6 +50,16 @@ export const UPDATES: UpdateEntry[] = [
       "修好的清单已推到 bajibaji/eat 的 main，Cloudflare 重新部署即可",
     ],
   },
+  {
+    version: "2026-12-14-v12",
+    asked: [
+      "Cloudflare 构建又失败了：依赖装通了，但它跑 npm run build 时报缺 build 脚本，修好让它能部署",
+    ],
+    changed: [
+      "eat 仓库的 package.json 补上了 build 脚本：成品本来就构建好放在 public/ 里，这个脚本只做一次校验（确认成品文件在）就通过，不再报缺脚本",
+      "补好的清单已推到 bajibaji/eat 的 main，Cloudflare 重新部署即可",
+    ],
+  },
 ];
 
 export const LATEST_VERSION = UPDATES[UPDATES.length - 1]?.version ?? "";

@@ -4,7 +4,7 @@
 
 ## 部署（Cloudflare）
 
-本仓库已连到 Cloudflare 的 Worker 项目 `eat`，部署命令 `npx wrangler deploy`、无构建命令，推到 main 就会自动部署。
+本仓库已连到 Cloudflare 的 Worker 项目 `eat`，部署命令 `npx wrangler deploy`，推到 main 就会自动部署。Cloudflare 的构建步骤会跑 `npm run build`：成品已构建好放在 `public/` 里，`package.json` 的 build 脚本只校验成品文件在不在，不从源码重新构建（缺了这个脚本，2026-12-14 的一次构建报 `Missing script: "build"` 失败）。
 
 - `public/` — 构建好的成品站（静态文件）。26 张菜品图以 data URI 内联在 JS 里，所以仓库里没有单独的图片文件。
 - `worker.js` — 部署入口：普通访问发 `public/` 的静态文件；`/actions` 数据请求转发回数据后端。
