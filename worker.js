@@ -228,6 +228,20 @@ async function readJsonBody(request) {
   }
 }
 
+async function displayNameTaken(env, familyId, name, exceptUserId = 0) {
+  if (familyId == null || !name) return false;
+  const row = await env.DB.prepare(
+    "SELECT id FROM users WHERE family_id = ? AND display_name = ? AND id != ? LIMIT 1",
+  )
+    .bind(familyId, name, exceptUserId)
+    .first();
+  return Boolean(row);
+}
+
+function duplicateNameMessage(name) {
+  return `这个家里已经有「${name}」了，换个称呼分清是谁，比如「${name}2」。`;
+}
+
 async function handleRegister(request, env) {
   if (request.method !== "POST") return json({ error: "这个接口只收 POST。" }, 405);
   const body = await readJsonBody(request);
@@ -274,6 +288,9 @@ async function handleRegister(request, env) {
     if (!code) return json({ error: "填一下家庭码。" }, 400);
     const fam = await env.DB.prepare("SELECT id FROM families WHERE invite_code = ?").bind(code).first();
     if (!fam) return json({ error: "家庭码不对，检查一下再试。" }, 400);
+    if (await displayNameTaken(env, fam.id, name)) {
+      return json({ error: duplicateNameMessage(name) }, 409);
+    }
     familyId = fam.id;
   } else {
     return json({ error: "选一下：创建新家庭，还是加入已有家庭。" }, 400);
@@ -874,6 +891,9 @@ async function toggleIngredient(env, args, user) {
 async function updateMe(env, args, user) {
   const name = text(args?.name, 12);
   if (!name) throw new HttpError(400, "名字不能为空。");
+  if (await displayNameTaken(env, user.familyId, name, user.id)) {
+    throw new HttpError(409, duplicateNameMessage(name));
+  }
   const batch = [env.DB.prepare("UPDATE users SET display_name = ? WHERE id = ?").bind(name, user.id)];
   if (user.familyId != null) {
     batch.push(
@@ -929,6 +949,9 @@ async function joinFamily(env, args, user) {
   if (!code) throw new HttpError(400, "填一下家庭码。");
   const fam = await env.DB.prepare("SELECT id FROM families WHERE invite_code = ?").bind(code).first();
   if (!fam) throw new HttpError(400, "家庭码不对，检查一下再试。");
+  if (await displayNameTaken(env, fam.id, user.name, user.id)) {
+    throw new HttpError(409, `${duplicateNameMessage(user.name)}先在「我的」里改好名字，再加入。`);
+  }
   await env.DB.prepare("UPDATE users SET family_id = ?, is_owner = 0 WHERE id = ?").bind(fam.id, user.id).run();
   return { ok: true };
 }
@@ -1313,6 +1336,18 @@ async function gh(token, path, init = {}) {
 }
 
 async function handleFeedback(request, env) {
+  let payload;
+  try {
+    payload = await request.json();
+  } catch {
+    return json({ ok: false, error: "提交内容不是有效的 JSON。" }, 400);
+  }
+  const title = typeof payload?.title === "string" ? payload.title.trim() : "";
+  const body = typeof payload?.body === "string" ? payload.body.trim() : "";
+  if (!title || !body) return json({ ok: false, error: "愿望和细说都要填。" }, 400);
+  if (title.length > 120 || body.length > 4000) {
+    return json({ ok: false, error: "内容太长了，删短一点再提交。" }, 400);
+  }
   const token = env && env.GITHUB_TOKEN;
   if (!token) {
     return json(
@@ -1326,18 +1361,6 @@ async function handleFeedback(request, env) {
     );
   }
 
-  let payload;
-  try {
-    payload = await request.json();
-  } catch {
-    return json({ ok: false, error: "提交内容不是有效的 JSON。" }, 400);
-  }
-  const title = typeof payload?.title === "string" ? payload.title.trim() : "";
-  const body = typeof payload?.body === "string" ? payload.body.trim() : "";
-  if (!title || !body) return json({ ok: false, error: "愿望和细说都要填。" }, 400);
-  if (title.length > 120 || body.length > 4000) {
-    return json({ ok: false, error: "内容太长了，删短一点再提交。" }, 400);
-  }
   const field = (v, max) => (typeof v === "string" ? v.slice(0, max) : "");
   const page = field(payload.page, 60);
   const version = field(payload.version, 60);

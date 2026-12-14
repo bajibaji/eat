@@ -211,6 +211,19 @@ check("成员不是站长、是同一家庭", memberMe.data?.user?.isSiteOwner =
 const memberId = memberMe.data?.user?.id;
 check("家庭成员 2 人", memberMe.data?.members?.length === 2, memberMe.data?.members);
 
+const dupJoin = await new Client().post("/api/register", {
+  username: `重名${stamp}`,
+  password: "secret456",
+  name: "佳哥",
+  familyMode: "join",
+  inviteCode,
+});
+check("阶段四：注册加入时同家庭称呼重名 409", dupJoin.status === 409, dupJoin);
+const dupRename = await member.action("updateMe", { name: "佳哥" });
+check("阶段四：改名撞同家庭成员 409", dupRename.status === 409, dupRename);
+const sameRename = await member.action("updateMe", { name: "卷哥" });
+check("阶段四：改回自己原来的名字可以", sameRename.data?.ok === true, sameRename);
+
 const memberState = await member.action("getState");
 check("成员看到同一份菜谱", memberState.data?.dishes?.some((d) => d.id === added.data?.id), null);
 
@@ -368,6 +381,12 @@ const removedState = await removedLogin.action("getState");
 check("无家庭也能 getState（空数据）", removedState.status === 200 && removedState.data?.dishes?.length === 0, removedState);
 const blocked = await removedLogin.action("addDish", { name: "偷加", category: "荤菜", minutes: 5, spice: 0 });
 check("无家庭不能加菜", blocked.status === 400, blocked);
+const ownerTakeName = await owner.action("updateMe", { name: "卷哥" });
+check("成员移出后家庭主可改用该称呼", ownerTakeName.data?.ok === true, ownerTakeName);
+const dupRejoin = await removedLogin.action("joinFamily", { code: regen.data?.inviteCode });
+check("阶段四：重新加入时称呼重名 409", dupRejoin.status === 409, dupRejoin);
+const ownerNameBack = await owner.action("updateMe", { name: "佳哥2" });
+check("家庭主改回原称呼", ownerNameBack.data?.ok === true, ownerNameBack);
 const rejoin = await removedLogin.action("joinFamily", { code: regen.data?.inviteCode });
 check("新码重新加入家庭", rejoin.data?.ok === true, rejoin);
 
