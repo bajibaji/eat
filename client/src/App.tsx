@@ -475,7 +475,7 @@ function Main({ session }: { session: Session }) {
   const unseenUpdates = useMemo(() => {
     const seen = localStorage.getItem("announcement-seen");
     const idx = UPDATES.findIndex((u) => u.version === seen);
-    const list = idx >= 0 ? UPDATES.slice(idx + 1) : UPDATES;
+    const list = idx >= 0 ? UPDATES.slice(idx + 1) : seen ? UPDATES.slice(-1) : UPDATES;
     return list.slice(-2);
   }, []);
   const [announceOpen, setAnnounceOpen] = useState(unseenUpdates.length > 0);
