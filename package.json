@@ -1,0 +1,63 @@
+{
+  "dependencies": {
+    "@hatch/space-sdk": "file:/opt/hatch/skills/spaces/ts-runtime/dist/space-sdk.tgz",
+    "@heroui/react": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/54db1941a2e3f24f21175e218e2c14ebe9f9543f7bc18395d3d678568855451f1100f19256eeb0cb5531fef8ef074f2c8b8278e010b4a25928c7814f6c2c3584.tgz",
+    "@heroui/styles": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/23b642b0fb8a8fff186a7b0459bb2c3f687ab5af582944973a23f90885e3c1c613bdc98c317748e9ca6bc33cb1aae57a55dce0411f76fb8348e46304a38bf746.tgz",
+    "@tanstack/react-query": "5.100.10",
+    "@types/three": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/ca416d802a8d9d8d083ef0eba3b87ef5978b63eaa38145affaa12f52df3882b85e9ceeb41ea77885270713b55307d9ce43fdd033c9646cd13ee2f2a31295312a.tgz",
+    "drizzle-orm": "0.45.2",
+    "gsap": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/40becc27658c8e6d4f1d6b2816b0101ff27cc147aa66f32d1cee7ca9d7a41e909f86f8522f88128b3eaf25fe4478c3f42ce9f7642a6b2f6922fe08c40fc82157.tgz",
+    "lenis": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/46b6020f5136373cb2e5d93bd32c430b3ec33132ef022c72fdd9385c0e173490f8ac7ac3ce6355339c6c33274355425befc7430a72873b25f97cf05866430b33.tgz",
+    "motion": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/accbd1c1a9402b47f7e9bffa40929e19020f4c9ae4aade78f8d7f66d7b31a2e6af58cb7b4fe6d1bd67bb938ddda354be19761620d34790eb8050644d5c5e5f86.tgz",
+    "react": "19.2.5",
+    "react-dom": "19.2.5",
+    "recharts": "2.15.3",
+    "three": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/a3eab2700319ae1f93b04d351aa594c5420a47500bd12f29abbcc3918390c3c1aa7d7f1bf15a022985281db8625f98feee1afc5ecb870d553afa09102502a0f7.tgz",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.2",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "tailwindcss": "4.1.13",
+    "tailwindcss-safe-area": "1.3.0",
+    "typescript": "5.6.3"
+  },
+  "name": "hatch-ts-space-jia-ting-dian-can",
+  "overrides": {
+    "@dimforge/rapier3d-compat": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/b9e90819eb72c08828a5f0fdee80cbe4f7de7b3905a4d87097395a11834e03437a82176c3af87f1d88d231e9394363b53d8bd148315ca85549978af8641c0ea3.tgz",
+    "@internationalized/date": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/3357449f87355351ec4a569547cba966d4aabd7ad39070dfbf5f07d35b82489ca354b0f19c1477f2ffdf33179c9a5c17291e22f4779972681000f13a03e68625.tgz",
+    "@internationalized/number": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/dcefcbc5bf86568b525a81e70dd000324d44646bce35aee100aafe60208cb128e97db0a0d19ed8c7542b42e79309f251fae9da20143ec89aab379dd634fc327c.tgz",
+    "@internationalized/string": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/3c3c7afffbc74a94671dfc6a32ab68d75cd0be1b1a53be0ede62afd85ff47a270665c97d34b8d098695b1f3fcbb09879b4b2a9e00e0bed9553ccdd7f326313bc.tgz",
+    "@react-types/shared": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/0cb366a51497c7df83f5cefacafc128862af421152a42fa32a90d6d446fa31207d8b234a61560c14f863578bd157ab3ce211f18f1fc23214957a0d19f2a97b34.tgz",
+    "@swc/helpers": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/ead717a38900f078063bb01599ac01e7b4588bfa6204f6151d570ee9d5e35fe499c3c1a81e68b6eb6b29e2fd876b690d3fd0b1f38a9e8b6ef24fe7e34b597182.tgz",
+    "@tweenjs/tween.js": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/bc99afbf017162e1a71766b146d3d8a1c6a0e8295b6f9612ee42cbf923bf4de545cc7a83216acd298b5cb0f3226e30f1f4ef9bbbea6c032f4d29f5a495ab2c50.tgz",
+    "@types/stats.js": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/8c806f5964a10af941a8134866dd0a02c856a6f4a3864c2412ee1951c012a00be19ab800508dadd5d5eb8d22f8c5754b0781739cfac8b17de7297165fc3b78bc.tgz",
+    "@types/webxr": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/87c7e011dfc3a684bd081ae31105d1f9d203adaa290047eee30615358dad10fc24eb4b2d3d686f64c7f8168a3915a92e43b1c56686bc59c79a5857abbcad8ebe.tgz",
+    "@webgpu/types": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/960888e216ee2dc23dba79e6d9c2ffb6f09a414e39769d3170b589879b81ffd3011af200e05f17224ee74a205e83e2b8c56198c2064a9fcd0b984448e42c684c.tgz",
+    "aria-hidden": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/8a4dd9802f5d63f95855533ef8e212b1a6037a0d6d6f456d3f9b8bde8ba1d64a0639a50c0cfa5b1487a2e099058a659414f9fdd2c6cc34c5d000854e96760a24.tgz",
+    "client-only": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/215dcebb48d233366b777a59e3c9cb913f4303b020d699cfcda8908695bb73745b72aab3bf3cd5bbe2fc81fa8ca7ff08336310b528aa682c6badc7eef08f2b30.tgz",
+    "fflate": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/df5ccb8ce79426ab0fbc56de1f8d87b496d6b03d72ba8aa6c7caa406bdf8ac2ec56d66cdf11f30745c9da172dc4f6cccf8b8ce757671510e9eee572e6f9beea1.tgz",
+    "framer-motion": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/ff263c5ba164827a3852b78e469dc8fc3cd56b62010a3316119e3f73441d600a4aa6c05a558d5e45155b2cc8750ef889b19be5fe10830a4ae33065de736760b3.tgz",
+    "input-otp": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/dc071f756d6c346d059920398473015c6ee3356e4275c74ab3c967f093a69fa4b64919285e8271fb65300be66f8df95f9ce747271d127d0f7f6239715582ed19.tgz",
+    "meshoptimizer": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/21e6e22bbf6ca88cbe1381203abf82030f8a7bc840b295cacc177425d80498f1e20309af123d92e21d6b7efa3ea3f0677c461dfe300e83921e7888f39734a70e.tgz",
+    "motion-dom": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/7c5a60a5f82b00d27b5e9f8c63b5127bffcf0873d732c58eabbb9d2853f4aa134bb2ff3eaffbd39b7a9331064be4d58a36dc4196d0d436f200d9464c142aa5f6.tgz",
+    "motion-utils": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/9f550e81247c79cdd7a2e1fdfd01bd2423d8827cf311310062d6dbd42ccc1e09b69f6873fae740637d0fcf279c0ceb1205df0c87b65d3aadd5c32a9089e02716.tgz",
+    "react-aria": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/8bced418d25b9ada36673d993715aa9d4d5a8ee477dcae058b1c5a60697f05b925b81965963d31461cf84ba174f8de7ce3a3536ce36ab85d0ecad21a05e19024.tgz",
+    "react-aria-components": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/97f188d2965a96f41dd9ce82c224c753425e4e0fb72d600e5268fbe9c53e02cb97d2cbb5002b6cf4df090e130da0af498a0a394a12b6a6b69dc4dc284e74d656.tgz",
+    "react-stately": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/42e6e2df55c1fb4f1395fa476371fd53b49219339c0a2c6f5dc9b616c32127365d620243915a0400e18fad5aa0a7e3d7dce864da1dd659a4f2497ec7ca18d6e5.tgz",
+    "tailwind-variants": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/a00629681dde145a62b6485c6950feabd43e7af5b62f60070bab8db88307a9af16646562d7b39a9cde23e5dd65f7d7c60d8056abd2d88347b0ff8e7c5d55d695.tgz",
+    "tslib": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/6b8531f552ae20c1ec392ec435b12aea12b66466084f6ed1b65d04e1e0fd2aac3184a89078c644ffdc5bdc8758c166923b220140b1318508170d3628882c6758.tgz",
+    "tw-animate-css": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/edbce23a546a1f4849c7cd21ff799b89c2d6ee8f2a2ec1f9f9168b476b7e3873370f426558638340a4387316caed696f994c69723e8a82ee842aa8eb1857b741.tgz",
+    "use-sync-external-store": "file:/home/hatch/workspace/space-deps/jia-ting-dian-can/e8bf847a280731085d6883cd20550ac1f5894b058543c8096c9d832ceb39b0321e813c11f5f471be7337b9c8872a3219845cfe280bf67a6856311bc398c718f0.tgz"
+  },
+  "packageManager": "bun@1.3.10",
+  "private": true,
+  "scripts": {
+    "build": "bun run build:server && bun run build:client",
+    "build:client": "bun ./client/build.mjs",
+    "build:server": "cd server && bun build ./src/actions.ts --target=bun --outfile=./dist/actions.js",
+    "typecheck": "bun x tsc --noEmit -p client/tsconfig.json && bun x tsc --noEmit -p server/tsconfig.json"
+  },
+  "type": "module"
+}

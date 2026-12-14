@@ -1,0 +1,10 @@
+{
+  // Cloudflare Worker 项目 eat 的部署配置：npx wrangler deploy 直接用这份。
+  "name": "eat",
+  "main": "worker.js",
+  "compatibility_date": "2025-01-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  }
+}

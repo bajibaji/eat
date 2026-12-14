@@ -1,0 +1,162 @@
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --text-4xl: 36px;
+  --text-4xl--line-height: 40px;
+  --text-5xl: 48px;
+  --text-5xl--line-height: 52px;
+
+  --color-cream: var(--cream);
+  --color-ink: var(--ink);
+  --color-card: var(--card);
+  --color-soft: var(--soft);
+  --color-line: var(--line);
+  --color-dim: var(--dim);
+  --color-tomato: var(--tomato);
+  --color-tomato-deep: var(--tomato-deep);
+  --color-leaf: var(--leaf);
+  --color-amber: var(--amber);
+}
+
+/* EVA 初号机配色：机体紫为主色，荧光绿（leaf）与橙（amber）点缀。
+   深色可手动切换（html[data-theme]），没手动选时跟随系统。
+   变量名沿用旧名（tomato=主紫、leaf=荧光绿），只换色值。 */
+:root {
+  color-scheme: light;
+  --cream: #f4f0fc;
+  --ink: #241533;
+  --card: #ffffff;
+  --soft: #ece4fa;
+  --line: #ddd0f5;
+  --dim: #7d6f9e;
+  --tomato: #6c2bd9;
+  --tomato-deep: #4c1d95;
+  --leaf: #57960a;
+  --amber: #ed6a00;
+
+  --cat-meat-bg: #e9ddfb;
+  --cat-meat-fg: #6c2bd9;
+  --cat-veg-bg: #e2f5c8;
+  --cat-veg-fg: #4e8507;
+  --cat-soup-bg: #dde4fb;
+  --cat-soup-fg: #3b4fc0;
+  --cat-staple-bg: #ffe3c2;
+  --cat-staple-fg: #c2570a;
+  --cat-cold-bg: #d3f2e4;
+  --cat-cold-fg: #0e7c5f;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --cream: #160b26;
+  --ink: #f2ecff;
+  --card: #241538;
+  --soft: #2e1c47;
+  --line: #402a63;
+  --dim: #ab9ccb;
+  --tomato: #a678ff;
+  --tomato-deep: #c4a6ff;
+  --leaf: #74bd1d;
+  --amber: #ffa02e;
+
+  --cat-meat-bg: #3a215e;
+  --cat-meat-fg: #c9a6ff;
+  --cat-veg-bg: #2a4413;
+  --cat-veg-fg: #a5e85e;
+  --cat-soup-bg: #1e2a52;
+  --cat-soup-fg: #93a8f5;
+  --cat-staple-bg: #4a2f0d;
+  --cat-staple-fg: #ffb35c;
+  --cat-cold-bg: #10382f;
+  --cat-cold-fg: #5fd8b8;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --cream: #160b26;
+    --ink: #f2ecff;
+    --card: #241538;
+    --soft: #2e1c47;
+    --line: #402a63;
+    --dim: #ab9ccb;
+    --tomato: #a678ff;
+    --tomato-deep: #c4a6ff;
+    --leaf: #74bd1d;
+    --amber: #ffa02e;
+
+    --cat-meat-bg: #3a215e;
+    --cat-meat-fg: #c9a6ff;
+    --cat-veg-bg: #2a4413;
+    --cat-veg-fg: #a5e85e;
+    --cat-soup-bg: #1e2a52;
+    --cat-soup-fg: #93a8f5;
+    --cat-staple-bg: #4a2f0d;
+    --cat-staple-fg: #ffb35c;
+    --cat-cold-bg: #10382f;
+    --cat-cold-fg: #5fd8b8;
+  }
+}
+
+body {
+  font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  background: var(--cream);
+  color: var(--ink);
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+}
+
+/* 真正滚动的是外壳根容器：原生滚动 + 惯性，橡皮筋只在它自己身上收尾，不拦正常滚动 */
+[data-generated-space-root] {
+  overscroll-behavior-y: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* 只给移动端：宽屏（电脑）上也只显示居中的竖屏手机列，列外是衬底色，不铺满、不变宽排版 */
+@media (min-width: 431px) {
+  body {
+    background: #d9cdf2;
+  }
+  :root[data-theme="dark"] body {
+    background: #0a0514;
+  }
+}
+@media (min-width: 431px) and (prefers-color-scheme: dark) {
+  :root:not([data-theme]) body {
+    background: #0a0514;
+  }
+}
+
+/* Aceternity Aurora Background 的 aurora keyframes */
+@keyframes aurora {
+  from {
+    background-position: 50% 50%, 50% 50%;
+  }
+  to {
+    background-position: 350% 50%, 350% 50%;
+  }
+}
+.animate-aurora {
+  animation: aurora 60s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-aurora {
+    animation: none;
+  }
+}
