@@ -14,6 +14,8 @@ export const dishes = sqliteTable("dishes", {
   spice: integer("spice").notNull().default(0),
   // 这道菜是谁的菜谱：家里人的名字，空字符串是还没署名
   owner: text("owner").notNull().default(""),
+  // 做法来源：""是自己写的，"catalog"是内置菜谱带出的参考做法，不冒充自家秘方
+  stepsSource: text("steps_source").notNull().default(""),
   favorite: integer("favorite").notNull().default(0),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
@@ -47,6 +49,10 @@ export const orderItems = sqliteTable("order_items", {
   qty: integer("qty").notNull().default(1),
   note: text("note").notNull().default(""),
   done: integer("done").notNull().default(0),
+  // 下单时带上的菜谱快照（点内置菜库的菜时用）：只随这单走，不因此算谁会做这道菜
+  ingredients: text("ingredients").notNull().default(""),
+  steps: text("steps").notNull().default(""),
+  minutes: integer("minutes"),
 });
 
 export const ingredientChecks = sqliteTable("ingredient_checks", {
@@ -54,4 +60,15 @@ export const ingredientChecks = sqliteTable("ingredient_checks", {
   orderId: integer("order_id").notNull(),
   ingredient: text("ingredient").notNull(),
   checked: integer("checked").notNull().default(0),
+});
+
+/* 想吃清单：想吃、但家里还没人会做的菜。谁会做谁认领，认领后才进认领人的菜谱 */
+export const wishes = sqliteTable("wishes", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull(),
+  wantedBy: text("wanted_by").notNull().default(""),
+  note: text("note").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
 });

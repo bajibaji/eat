@@ -1,43 +1,20 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
+import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import {
   AnimatePresence,
   motion,
-  useDragControls,
   useMotionValue,
   useReducedMotion,
   useTransform,
 } from "motion/react";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
-import {
-  ApiError,
-  api,
-  auth,
-  aiRecipe,
-  imageForAi,
-  uploadImage,
-  type AiMessage,
-  type AiRecipe,
-  type Dish,
-  type FamilyInfo,
-  type Member,
-  type Order,
-  type Session,
-  type SessionUser,
-  type State,
-} from "./api";
-import { CATALOG, RECIPE_LIBRARY, type CatalogDish } from "./catalog";
-import {
-  dishKey,
-  matchRecipe,
-  normalizeName,
-  parseQuickAdd,
-  quickDish,
-  suggestRecipes,
-  type QuickDish,
-} from "./quickAdd";
-import { DISH_IMAGES, dishIcon } from "./dishImages";
+import type { Actions } from "../../server/src/actions";
+import { api, type ApiResponse } from "./api";
+import { CATALOG, findCatalog, guessCategory, isFeatured, type CatalogDish } from "./catalog";
+import { DISH_IMAGES, dishEmojiFor, dishImageFor } from "./dishImages";
 import {
   AuroraBackground,
   Magnet,
@@ -50,31 +27,53 @@ import { HeroBowl } from "./hero3d";
 import { LATEST_VERSION, UPDATES } from "./updates";
 
 gsap.registerPlugin(ScrollTrigger);
+
+const FIELDS = actionFields<typeof Actions>();
+
+type State = ApiResponse<typeof api, "getState">;
+type Dish = State["dishes"][number];
+type Order = State["orders"][number];
 type Meal = "早餐" | "午餐" | "晚餐";
 type Category = CatalogDish["category"];
 type Tab = "点菜" | "待做" | "菜谱" | "记录";
 type ThemePref = "auto" | "light" | "dark";
 
 const CATEGORIES: Category[] = ["荤菜", "素菜", "汤", "主食", "凉菜"];
-
-const dishImageCache = new Map<string, string | undefined>();
-function dishImage(image: string | undefined, name: string): string | undefined {
-  if (image) return image;
-  if (dishImageCache.has(name)) return dishImageCache.get(name);
-  let url = DISH_IMAGES[name];
-  if (!url) {
-    const hit = matchRecipe(name);
-    if (hit) url = DISH_IMAGES[hit.recipe.name];
-  }
-  dishImageCache.set(name, url);
-  return url;
-}
 const SPICE = ["不辣", "微辣", "中辣", "很辣"];
-const CATALOG_NAMES = new Set(CATALOG.map((c) => c.name));
+/* 辣度 -1 = 还没填，不能当成不辣；用时 0 = 还没填，不能编一个数 */
+const spiceLabel = (s: number): string => (s === -1 ? "辣度未填" : (SPICE[s] ?? "不辣"));
+const minutesLabel = (m: number): string => (m > 0 ? `约${m}分钟` : "用时未填");
+
+/* 把一个菜名变成落库载荷：内置菜库认识的带参考做法，不认识的只存名字、用时辣度留未填 */
+function dishPayloadFor(
+  name: string,
+  owner: string,
+): CatalogDish & { owner: string; stepsSource: "" | "catalog" } {
+  const found = findCatalog(name);
+  return found
+    ? { ...found, owner, stepsSource: "catalog" }
+    : {
+        name,
+        category: guessCategory(name),
+        ingredients: "",
+        steps: "",
+        minutes: 0,
+        spice: -1,
+        owner,
+        stepsSource: "",
+      };
+}
 const MEALS: Meal[] = ["早餐", "午餐", "晚餐"];
+/* 不分工：人人都能点菜、接单、做菜，页签人人一样；身份只用来给菜谱和点单署名 */
 const ALL_TABS: Tab[] = ["点菜", "待做", "菜谱", "记录"];
+const DEFAULT_PEOPLE = ["佳哥", "卷哥"];
+/* 旧称呼迁移：名单和署名里再出现老婆/老公，一律换成佳哥/卷哥 */
+const NAME_MIGRATION: Record<string, string> = { 老婆: "佳哥", 老公: "卷哥" };
+const migrateName = (n: string): string => NAME_MIGRATION[n] ?? n;
 
+/* 更新公告记录在 client/src/updates.ts：每次更新新增一条，看过不再弹 */
 
+/* 每类菜一个色块：荤菜机体紫、素菜荧光绿、汤靛蓝、主食橙、凉菜薄荷 */
 const CAT_STYLE: Record<Category, { bg: string; fg: string }> = {
   荤菜: { bg: "var(--cat-meat-bg)", fg: "var(--cat-meat-fg)" },
   素菜: { bg: "var(--cat-veg-bg)", fg: "var(--cat-veg-fg)" },
@@ -91,6 +90,8 @@ type CartItem = {
   note: string;
   minutes: number | null;
   newDish: CatalogDish | null;
+  /* 点的是谁的拿手菜（点家人的菜时有，点菜库/自由菜名时没有） */
+  ownerName?: string;
 };
 
 function dateStr(d: Date): string {
@@ -122,35 +123,9 @@ function splitIngredients(s: string): string[] {
   return s.split(/[、，,]/).map((x) => x.trim()).filter(Boolean);
 }
 
-function belongsTo(d: Dish, m: { id: number; name: string }): boolean {
-  return d.ownerId === m.id || (d.ownerId == null && d.owner === m.name);
-}
-function groupByOwner(
-  dishes: Dish[],
-  members: Member[],
-): { key: string; title: string; subtitle?: string; list: Dish[] }[] {
-  const groups: { key: string; title: string; subtitle?: string; list: Dish[] }[] = [];
-  for (const m of members) {
-    const list = dishes.filter((d) => belongsTo(d, m));
-    if (list.length > 0) groups.push({ key: `m-${m.id}`, title: `${m.name}的菜谱`, list });
-  }
-  const rest = dishes.filter((d) => !members.some((m) => belongsTo(d, m)));
-  if (rest.length > 0) groups.push({ key: "rest", title: "还没分人的菜", list: rest });
-  return groups;
-}
-
+/* ---------- 基础件（Tailwind + Motion） ---------- */
 
 const springTap = { type: "spring", stiffness: 500, damping: 28 } as const;
-
-function SafeAreaTopScrim({ backgroundColor }: { backgroundColor: string }) {
-  return (
-    <div
-      aria-hidden
-      className="pointer-events-none fixed inset-x-0 top-0 z-50 mx-auto h-[env(safe-area-inset-top)] max-w-[430px]"
-      style={{ backgroundColor }}
-    />
-  );
-}
 
 function Btn({
   children,
@@ -201,17 +176,15 @@ function PillGroup<T extends string>({
   value,
   onChange,
   layoutId,
-  className = "",
 }: {
   label: string;
   options: readonly T[];
   value: T;
   onChange: (v: T) => void;
   layoutId: string;
-  className?: string;
 }) {
   return (
-    <div role="group" aria-label={label} className={`flex gap-2 ${className || "flex-wrap"}`}>
+    <div role="group" aria-label={label} className="flex flex-wrap gap-2">
       {options.map((opt) => {
         const selected = opt === value;
         return (
@@ -222,7 +195,7 @@ function PillGroup<T extends string>({
             onClick={() => onChange(opt)}
             whileTap={{ scale: 0.94 }}
             transition={springTap}
-            className={`relative flex min-h-11 shrink-0 cursor-pointer items-center justify-center rounded-full px-4 py-2.5 text-base font-bold ${
+            className={`relative flex min-h-11 cursor-pointer items-center justify-center rounded-full px-4 py-2.5 text-base font-bold ${
               selected ? "text-white" : "bg-card text-ink ring-1 ring-line"
             }`}
           >
@@ -250,17 +223,15 @@ function Sheet({
   title,
   children,
   footer,
-  panelClassName = "",
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
   children: ReactNode;
   footer?: ReactNode;
-  panelClassName?: string;
 }) {
-  const dragControls = useDragControls();
-
+  /* 抽屉开着时锁住背景滚动（真正滚的是外壳根容器），免得手指在抽屉上滑、后面页面跟着跑；
+     桌面端按 Esc 也能关。关掉/卸载时恢复。 */
   useEffect(() => {
     if (!open) return;
     const root = document.querySelector<HTMLElement>("[data-generated-space-root]");
@@ -294,22 +265,14 @@ function Sheet({
             animate={{ y: 0 }}
             transition={{ type: "spring", stiffness: 320, damping: 34 }}
             drag="y"
-            dragControls={dragControls}
-            dragListener={false}
             dragConstraints={{ top: 0, bottom: 0 }}
             dragElastic={{ top: 0, bottom: 0.6 }}
             onDragEnd={(_, info) => {
               if (info.offset.y > 90 || info.velocity.y > 600) onClose();
             }}
-            className={`absolute inset-x-0 bottom-0 mx-auto flex max-h-[92dvh] max-w-[430px] flex-col rounded-t-[28px] bg-card shadow-2xl ${panelClassName}`}
+            className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[92dvh] max-w-[430px] flex-col rounded-t-[28px] bg-card shadow-2xl"
           >
-            <div
-              onPointerDown={(e) => {
-                if ((e.target as HTMLElement).closest("button")) return;
-                dragControls.start(e);
-              }}
-              className="flex shrink-0 touch-none items-center justify-between px-5 pt-3"
-            >
+            <div className="flex shrink-0 items-center justify-between px-5 pt-3">
               <span aria-hidden className="absolute left-1/2 top-2 h-1.5 w-12 -translate-x-1/2 rounded-full bg-line" />
               <h2 className="pt-2 text-2xl font-extrabold tracking-tight">{title}</h2>
               <Btn variant="soft" ariaLabel="关闭" onClick={onClose} className="mt-2 size-11 text-lg">
@@ -359,13 +322,28 @@ function StatusChip({ status }: { status: Order["status"] }) {
   );
 }
 
-function RecipeSteps({ ingredients, steps }: { ingredients: string; steps: string }) {
+function RecipeSteps({
+  ingredients,
+  steps,
+  source,
+}: {
+  ingredients: string;
+  steps: string;
+  source?: string;
+}) {
   return (
     <div className="space-y-1.5 text-base leading-relaxed">
       {ingredients && (
         <p>
           <span className="font-bold text-tomato">主料 </span>
           {ingredients}
+        </p>
+      )}
+      {steps && source === "catalog" && (
+        <p>
+          <span className="rounded-full bg-soft px-2.5 py-0.5 text-xs font-bold text-dim">
+            参考做法 · 来自内置菜库，不是自家秘方
+          </span>
         </p>
       )}
       {steps ? (
@@ -395,6 +373,70 @@ function SectionHead({ title, sub }: { title: string; sub?: string }) {
   );
 }
 
+/* 菜品小图：有成品图用图（自家菜名带了有图的菜就借图），没图按菜名给图标，
+   再没有回落分类色块首字。round/tile 没图没图标时不占位，返回 null。 */
+function DishThumb({
+  name,
+  category,
+  shape,
+}: {
+  name: string;
+  category?: Category;
+  shape: "row" | "mini" | "round" | "tile";
+}) {
+  const img = dishImageFor(name);
+  const [imgOk, setImgOk] = useState(true);
+  const emoji = dishEmojiFor(name);
+  const c = category ? CAT_STYLE[category] : null;
+  const box =
+    shape === "row"
+      ? "size-14 rounded-2xl"
+      : shape === "mini"
+        ? "size-11 rounded-xl"
+        : shape === "round"
+          ? "size-11 rounded-full"
+          : "size-14 rounded-xl";
+  if (img && imgOk) {
+    return (
+      <img
+        src={img}
+        alt={`${name}成品图`}
+        loading="lazy"
+        decoding="async"
+        onError={() => setImgOk(false)}
+        className={`${box} shrink-0 object-cover ring-1 ring-line`}
+      />
+    );
+  }
+  if (emoji) {
+    return (
+      <span
+        aria-hidden
+        className={`flex ${box} shrink-0 items-center justify-center ring-1 ring-line ${
+          shape === "row" || shape === "tile" ? "text-3xl" : "text-2xl"
+        }`}
+        style={{ backgroundColor: c?.bg ?? "var(--soft)" }}
+      >
+        {emoji}
+      </span>
+    );
+  }
+  if ((shape === "row" || shape === "mini") && c) {
+    return (
+      <span
+        aria-hidden
+        className={`flex ${box} shrink-0 items-center justify-center font-extrabold ring-1 ring-line ${
+          shape === "row" ? "text-2xl" : "text-lg"
+        }`}
+        style={{ backgroundColor: c.bg, color: c.fg }}
+      >
+        {name.slice(0, 1)}
+      </span>
+    );
+  }
+  return null;
+}
+
 function Expand({ open, children }: { open: boolean; children: ReactNode }) {
   if (!open) return null;
   return (
@@ -409,87 +451,56 @@ function Expand({ open, children }: { open: boolean; children: ReactNode }) {
   );
 }
 
+/* ---------- 主壳 ---------- */
 
 export function App() {
   const queryClient = useQueryClient();
-  const meQuery = useQuery({ queryKey: ["me"], queryFn: () => auth.me(), staleTime: 30_000, retry: false });
-
-  useEffect(() => {
-    const onUnauthorized = () => void queryClient.invalidateQueries({ queryKey: ["me"] });
-    window.addEventListener("eat:unauthorized", onUnauthorized);
-    return () => window.removeEventListener("eat:unauthorized", onUnauthorized);
-  }, [queryClient]);
-
-  if (meQuery.isPending) return <SplashScreen />;
-  if (meQuery.isError) {
-    return <SplashScreen message="没连上服务器，检查一下网络。" onRetry={() => void meQuery.refetch()} />;
-  }
-  const boot = meQuery.data;
-  if (!boot.session) {
-    return <AuthScreen needsSetup={boot.needsSetup} onAuthed={() => void meQuery.refetch()} />;
-  }
-  if (!boot.session.family) {
-    return <FamilyGate onChanged={() => void meQuery.refetch()} onLoggedOut={() => void meQuery.refetch()} />;
-  }
-  return <Main session={boot.session} />;
-}
-
-function SplashScreen({ message, onRetry }: { message?: string; onRetry?: () => void }) {
-  return (
-    <div className="relative mx-auto flex min-h-dvh w-full max-w-[430px] flex-col items-center justify-center gap-4 bg-cream px-6 text-ink shadow-[0_0_0_1px_var(--line),0_0_64px_rgba(30,16,54,0.22)]">
-      <SafeAreaTopScrim backgroundColor="var(--cream)" />
-      <div className="flex size-16 items-center justify-center rounded-[22px] bg-tomato text-3xl font-extrabold text-white shadow-[0_16px_36px_-12px_rgba(108,43,217,0.7)]">
-        饭
-      </div>
-      {message ? (
-        <>
-          <p className="text-base font-medium text-dim">{message}</p>
-          {onRetry && (
-            <Btn onClick={onRetry} className="min-h-11 px-6 py-2.5 text-base">
-              再试一次
-            </Btn>
-          )}
-        </>
-      ) : (
-        <p className="text-base font-medium text-dim">翻菜单中…</p>
-      )}
-    </div>
-  );
-}
-
-function Main({ session }: { session: Session }) {
-  const queryClient = useQueryClient();
-  const state = useQuery({ queryKey: ["state", session.user.id], queryFn: () => api.getState() });
+  const state = useQuery({ queryKey: ["state"], queryFn: () => api.getState({}) });
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["state"] });
-  const refreshAll = () => {
-    void invalidate();
-    void queryClient.invalidateQueries({ queryKey: ["me"] });
-  };
   const reduce = useReducedMotion();
 
+  /* 滚动：页面滚的是外壳的 [data-generated-space-root] 容器，不是 window。
+     之前 Lenis 接管 window 并拦下滚轮/触摸的默认滚动，容器纹丝不动，页面就滚不了。
+     现在撤掉 Lenis 走原生滚动，ScrollTrigger 在 effects.tsx 里认这个容器当 scroller。 */
 
-  const [meOpen, setMeOpen] = useState(false);
+  /* 家里人名单 + 我是谁（只署名用：加的菜进谁的菜谱、点单记谁点的），都存本地 */
+  const [people, setPeople] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem("people");
+      const arr: unknown = raw ? JSON.parse(raw) : null;
+      if (Array.isArray(arr)) {
+        const names = arr
+          .filter((x): x is string => typeof x === "string" && x.trim() !== "")
+          .map(migrateName);
+        if (names.length > 0) return [...new Set(names)];
+      }
+    } catch {
+      /* 名单坏了就回默认 */
+    }
+    return DEFAULT_PEOPLE;
+  });
+  const [me, setMe] = useState<string>(() => {
+    const saved = localStorage.getItem("me-name") ?? localStorage.getItem("role");
+    return saved && saved.trim() !== "" ? migrateName(saved) : (DEFAULT_PEOPLE[0] ?? "佳哥");
+  });
+  const [peopleOpen, setPeopleOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  /* 更新公告：本地已看版本号之后的新记录合并成一次弹，关掉才记已看 */
   const unseenUpdates = useMemo(() => {
     const seen = localStorage.getItem("announcement-seen");
     const idx = UPDATES.findIndex((u) => u.version === seen);
-    const list = idx >= 0 ? UPDATES.slice(idx + 1) : UPDATES;
-    return list.slice(-2);
+    return idx >= 0 ? UPDATES.slice(idx + 1) : UPDATES;
   }, []);
   const [announceOpen, setAnnounceOpen] = useState(unseenUpdates.length > 0);
   const closeAnnouncement = () => {
     localStorage.setItem("announcement-seen", LATEST_VERSION);
     setAnnounceOpen(false);
   };
-
-  const data = state.data;
-  const members = data?.members ?? session.members;
-  const family = data?.family ?? session.family;
-  const meUser = data?.user ?? session.user;
-  const myName = meUser.name;
+  const myName = people.includes(me) ? me : (people[0] ?? me);
 
   const [tab, setTab] = useState<Tab>("点菜");
   const [notice, setNotice] = useState("");
+  /* 提示条 4 秒后自己消失，不用每次手动点 ×；新提示进来重新计时 */
   useEffect(() => {
     if (!notice) return;
     const t = setTimeout(() => setNotice(""), 4000);
@@ -501,6 +512,7 @@ function Main({ session }: { session: Session }) {
   const [meal, setMeal] = useState<Meal>(defaultMeal);
   const [orderNote, setOrderNote] = useState("");
 
+  /* 深浅色：auto 跟系统，light/dark 手动定死，都记在本地 */
   const [themePref, setThemePref] = useState<ThemePref>(() => {
     const t = localStorage.getItem("theme-pref");
     return t === "dark" || t === "light" ? t : "auto";
@@ -533,6 +545,8 @@ function Main({ session }: { session: Session }) {
         })),
       }),
     onSuccess: () => {
+      /* 先用当前选择拼提示，再把日期/餐次复位到今天/当前餐次，
+         不然下一单打开点菜单还停在上次选的日子，容易点错天 */
       const placedLabel = `${dateLabel(mealDate)}${meal}`;
       setCart([]);
       setOrderNote("");
@@ -546,11 +560,95 @@ function Main({ session }: { session: Session }) {
     onSettled: invalidate,
   });
 
+  const renameOwner = useMutation({
+    mutationFn: (args: { from: string; to: string }) => api.renameOwner(args),
+    onError: fail,
+    onSettled: invalidate,
+  });
+
+  /* 名单改动落本地；改名还要把菜谱署名和历史点单一起改（renameOwner） */
+  const savePeople = (next: string[]) => {
+    setPeople(next);
+    localStorage.setItem("people", JSON.stringify(next));
+  };
+  const switchMe = (name: string) => {
+    setMe(name);
+    localStorage.setItem("me-name", name);
+  };
+  const addPerson = (name: string) => {
+    if (people.includes(name)) {
+      setNotice(`「${name}」已经在名单里了。`);
+      return;
+    }
+    savePeople([...people, name]);
+    setNotice(`「${name}」加进家里人了。`);
+  };
+  const renamePerson = (from: string, to: string) => {
+    if (from === to) return;
+    if (people.includes(to)) {
+      setNotice(`「${to}」已经在名单里了。`);
+      return;
+    }
+    savePeople(people.map((p) => (p === from ? to : p)));
+    if (me === from) switchMe(to);
+    renameOwner.mutate({ from, to });
+    setNotice(`改好了，${from}的菜谱和点单都记到${to}名下。`);
+  };
+  const removePerson = (name: string) => {
+    if (people.length <= 1) {
+      setNotice("至少留一个人。");
+      return;
+    }
+    const next = people.filter((p) => p !== name);
+    savePeople(next);
+    if (me === name && next[0]) switchMe(next[0]);
+    setNotice(`「${name}」移出名单，名下的菜谱还留着。`);
+  };
+
+  /* 迁移后的名单/身份写回本地，旧称呼不再留底 */
+  useEffect(() => {
+    try {
+      localStorage.setItem("people", JSON.stringify(people));
+      localStorage.setItem("me-name", myName);
+    } catch {
+      /* 存不上不影响用 */
+    }
+    // 只在挂载时写一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const data = state.data;
+
+  /* 库里已存的旧称呼署名（菜谱 owner、点单 orderedBy）一次性改成佳哥/卷哥，改完打标记不再重复跑 */
+  const renamedRef = useRef(false);
+  useEffect(() => {
+    if (!data || renamedRef.current) return;
+    renamedRef.current = true;
+    try {
+      if (localStorage.getItem("names-v2")) return;
+      localStorage.setItem("names-v2", "1");
+    } catch {
+      /* 标记存不上也只多跑一次空改名，无妨 */
+    }
+    const stale = new Set<string>();
+    for (const d of data.dishes) if (NAME_MIGRATION[d.owner]) stale.add(d.owner);
+    for (const o of data.orders) if (NAME_MIGRATION[o.orderedBy]) stale.add(o.orderedBy);
+    for (const from of stale) {
+      const to = NAME_MIGRATION[from];
+      if (to) renameOwner.mutate({ from, to });
+    }
+    // renameOwner 是稳定的 mutation 引用
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+
+  /* 切页/数据回来后让 ScrollTrigger 重新量位置，Reveal 才不会错位 */
   useEffect(() => {
     const raf = requestAnimationFrame(() => ScrollTrigger.refresh());
     return () => cancelAnimationFrame(raf);
   }, [tab, data]);
 
+  /* 切页签回到顶部：真正滚动的是外壳根容器，window 只是兜底。
+     不然在长列表底部切过去，新页签也停在半中间，还得往上翻。 */
   useEffect(() => {
     document.querySelector("[data-generated-space-root]")?.scrollTo({ top: 0 });
     window.scrollTo({ top: 0 });
@@ -590,54 +688,60 @@ function Main({ session }: { session: Session }) {
       <SafeAreaTopScrim backgroundColor="var(--cream)" />
 
       <header className="mx-auto max-w-[430px] px-4 pt-4">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <div role="group" aria-label="我是谁" className="flex flex-wrap rounded-full bg-card p-1 shadow-sm ring-1 ring-line">
+              {people.map((p) => {
+                const selected = myName === p;
+                return (
+                  <motion.button
+                    key={p}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => switchMe(p)}
+                    whileTap={{ scale: 0.95 }}
+                    transition={springTap}
+                    className={`relative flex min-h-11 cursor-pointer items-center rounded-full px-4 py-2 text-base font-bold ${
+                      selected ? "text-white" : "text-dim"
+                    }`}
+                  >
+                    {selected && (
+                      <motion.span
+                        layoutId="role-pill"
+                        transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                        className="absolute inset-0 rounded-full bg-tomato"
+                      />
+                    )}
+                    <span className="relative">我是{p}</span>
+                  </motion.button>
+                );
+              })}
+            </div>
+            <Btn variant="soft" onClick={() => setPeopleOpen(true)} ariaLabel="管理家里人" className="min-h-11 px-4 py-2 text-sm">
+              家里人
+            </Btn>
+          </div>
+          <div className="flex items-center gap-2">
+          <Btn variant="soft" onClick={() => setFeedbackOpen(true)} ariaLabel="许愿" className="min-h-11 px-4 py-2 text-sm">
+            许愿
+          </Btn>
           <motion.button
             type="button"
-            onClick={() => setMeOpen(true)}
-            aria-label={`我的：${myName}，点开看家庭和账号设置`}
-            whileTap={{ scale: 0.96 }}
+            aria-label={`深浅色切换，当前${{ auto: "自动", light: "浅色", dark: "深色" }[themePref]}，点按切换`}
+            onClick={() =>
+              setThemePref(themePref === "auto" ? "light" : themePref === "light" ? "dark" : "auto")
+            }
+            whileTap={{ scale: 0.95 }}
             transition={springTap}
-            className="flex min-h-12 min-w-0 cursor-pointer items-center gap-2 rounded-full bg-card py-1 pl-1 pr-3 shadow-sm ring-1 ring-line"
+            className="flex min-h-11 cursor-pointer items-center rounded-full bg-card px-4 text-sm font-bold text-ink shadow-sm ring-1 ring-line"
           >
-            <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-tomato text-lg font-extrabold text-white">
-              {myName.slice(0, 1)}
-            </span>
-            <span className="flex min-w-0 flex-col items-start leading-tight">
-              <span className="max-w-[7.5rem] truncate text-base font-extrabold">{myName}</span>
-              <span className="max-w-[7.5rem] truncate text-xs font-medium text-dim">
-                {family?.name ?? ""}
-              </span>
-            </span>
-            <span aria-hidden className="shrink-0 text-base leading-none text-dim">
-              ⌄
-            </span>
+            深浅 · {{ auto: "自动", light: "浅色", dark: "深色" }[themePref]}
           </motion.button>
-          <div className="flex shrink-0 items-center gap-2">
-            <Btn
-              variant="soft"
-              onClick={() => setFeedbackOpen(true)}
-              ariaLabel="许愿"
-              className="min-h-11 px-3 py-2 text-sm"
-            >
-              许愿
-            </Btn>
-            <motion.button
-              type="button"
-              aria-label={`深浅色切换，当前${{ auto: "自动", light: "浅色", dark: "深色" }[themePref]}，点按切换`}
-              onClick={() =>
-                setThemePref(themePref === "auto" ? "light" : themePref === "light" ? "dark" : "auto")
-              }
-              whileTap={{ scale: 0.95 }}
-              transition={springTap}
-              className="flex min-h-11 shrink-0 cursor-pointer items-center gap-1 rounded-full bg-card px-3 text-sm font-bold text-ink shadow-sm ring-1 ring-line"
-            >
-              <span aria-hidden className="text-base leading-none">
-                {{ auto: "◐", light: "☀", dark: "☾" }[themePref]}
-              </span>
-              {{ auto: "自动", light: "浅色", dark: "深色" }[themePref]}
-            </motion.button>
           </div>
         </div>
+        <p className="mt-3 px-1 text-sm font-medium text-dim">
+          菜谱按人分，各加各的；点菜做菜人人都能干，这单记在点的人名下。
+        </p>
       </header>
 
       <main className="mx-auto max-w-[430px] px-4 pb-48">
@@ -685,31 +789,26 @@ function Main({ session }: { session: Session }) {
               {tab === "点菜" && (
                 <OrderTab
                   data={data}
-                  members={members}
                   pending={pending}
                   cart={cart}
                   addToCart={addToCart}
                   setQty={setQty}
                   goPending={() => setTab("待做")}
                   setNotice={setNotice}
+                  myName={myName}
                 />
               )}
               {tab === "待做" && (
                 <PendingTab orders={pending} goOrder={() => setTab("点菜")} setNotice={setNotice} />
               )}
               {tab === "菜谱" && (
-                <RecipesTab
-                  data={data}
-                  members={members}
-                  me={meUser}
-                  setNotice={setNotice}
-                  onKeyChanged={refreshAll}
-                />
+                <RecipesTab data={data} people={people} myName={myName} setNotice={setNotice} />
               )}
               {tab === "记录" && (
                 <HistoryTab
                   data={data}
                   setNotice={setNotice}
+                  myName={myName}
                   reorder={(order) => {
                     setCart(
                       order.items.map((it) => ({
@@ -720,6 +819,7 @@ function Main({ session }: { session: Session }) {
                         note: it.note,
                         minutes: it.minutes,
                         newDish: null,
+                        ownerName: it.owner || undefined,
                       })),
                     );
                     setTab("点菜");
@@ -731,6 +831,7 @@ function Main({ session }: { session: Session }) {
         )}
       </main>
 
+      {/* 底部导航：悬浮胶囊，选中态共享元素滑动 */}
       <nav aria-label="主导航" className="fixed inset-x-0 bottom-0 z-30 pb-safe">
         <div className="mx-auto max-w-[430px] px-4 pb-3">
           <div className="flex rounded-full bg-card p-1.5 shadow-[0_16px_36px_-14px_rgba(30,16,54,0.45)] ring-1 ring-line">
@@ -774,6 +875,7 @@ function Main({ session }: { session: Session }) {
         </div>
       </nav>
 
+      {/* 点单条 */}
       <AnimatePresence>
       {cart.length > 0 && tab === "点菜" && (
           <motion.div
@@ -804,6 +906,7 @@ function Main({ session }: { session: Session }) {
       )}
       </AnimatePresence>
 
+      {/* 点单确认 */}
       <Sheet
         open={sheetOpen}
         onClose={() => setSheetOpen(false)}
@@ -865,7 +968,12 @@ function Main({ session }: { session: Session }) {
                   transition={{ type: "spring", stiffness: 360, damping: 30 }}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-lg font-extrabold">{c.name}</span>
+                    <span className="text-lg font-extrabold">
+                      {c.name}
+                      {c.ownerName && (
+                        <span className="ml-1.5 text-sm font-semibold text-dim">{c.ownerName}的拿手菜</span>
+                      )}
+                    </span>
                     <Stepper qty={c.qty} name={c.name} onChange={(q) => setQty(c.key, q)} />
                   </div>
                   <input
@@ -883,8 +991,7 @@ function Main({ session }: { session: Session }) {
           {cart.length === 0 && <p className="py-4 text-center text-dim">还没点菜。</p>}
 
           <input
-            name="order-note"
-            maxLength={200}
+            {...FIELDS.placeOrder.note}
             aria-label="整单备注"
             placeholder="整单备注：早点开饭…"
             value={orderNote}
@@ -894,23 +1001,21 @@ function Main({ session }: { session: Session }) {
         </div>
       </Sheet>
 
-      <MeSheet
-        open={meOpen}
-        onClose={() => setMeOpen(false)}
-        me={meUser}
-        family={family}
-        members={members}
+      {/* 家里人管理：改名会把菜谱署名和历史点单一起改 */}
+      <PeopleSheet
+        open={peopleOpen}
+        onClose={() => setPeopleOpen(false)}
+        people={people}
+        onAdd={addPerson}
+        onRename={renamePerson}
+        onRemove={removePerson}
         setNotice={setNotice}
-        onChanged={refreshAll}
-        onLogout={async () => {
-          await auth.logout();
-          queryClient.removeQueries({ queryKey: ["state"] });
-          void queryClient.invalidateQueries({ queryKey: ["me"] });
-        }}
       />
 
+      {/* 许愿：填好点提交，Cloudflare 接口自动在 bajibaji/eat 生成 PR 条目 */}
       <FeedbackSheet open={feedbackOpen} onClose={() => setFeedbackOpen(false)} page={tab} />
 
+      {/* 更新公告：没看过的更新合并展示，关掉才记已看 */}
       <Sheet
         open={announceOpen}
         onClose={closeAnnouncement}
@@ -959,7 +1064,11 @@ function Main({ session }: { session: Session }) {
   );
 }
 
+/* ---------- 许愿（原反馈问题） ---------- */
 
+/* 提交后由 Cloudflare 上的 eat Worker 接口（worker.js 里的 /api/feedback）拿密钥
+   自动在 bajibaji/eat 建分支和 PR，不跳 GitHub 页面。接口地址相对当前站点：
+   Cloudflare 版同源命中 Worker；空间版没有这个接口，会如实提示提交失败。 */
 const FEEDBACK_API = "api/feedback";
 
 type FeedbackPhase =
@@ -998,6 +1107,9 @@ function FeedbackSheet({ open, onClose, page }: { open: boolean; onClose: () => 
         });
         return;
       }
+      /* 服务端给了说法就用服务端的（如 Cloudflare 接口未配密钥的 503）；
+         没给说法又 404，说明请求根本没到接口——多半是在空间里打开的，
+         空间没有这个接口，如实告诉用户去 Cloudflare 版提交，不再笼统说网络问题 */
       let message: string;
       if (typeof rec.error === "string" && rec.error) {
         message = rec.error;
@@ -1112,689 +1224,114 @@ function FeedbackSheet({ open, onClose, page }: { open: boolean; onClose: () => 
   );
 }
 
-const primaryBtnCls =
-  "flex h-14 w-full cursor-pointer items-center justify-center rounded-full bg-tomato text-lg font-extrabold text-white shadow-[0_10px_24px_-10px_rgba(108,43,217,0.7)] transition-opacity disabled:cursor-not-allowed disabled:opacity-50";
+/* ---------- 家里人 ---------- */
 
-function AuthScreen({ needsSetup, onAuthed }: { needsSetup: boolean; onAuthed: () => void }) {
-  const [mode, setMode] = useState<"login" | "register">(needsSetup ? "register" : "login");
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [name, setName] = useState("");
-  const [familyMode, setFamilyMode] = useState<"join" | "create">("join");
-  const [familyName, setFamilyName] = useState("");
-  const [inviteCode, setInviteCode] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  const submit = async () => {
-    if (busy) return;
-    setError("");
-    if (!username.trim() || !password) {
-      setError("用户名和密码都要填。");
-      return;
-    }
-    if (mode === "register") {
-      if (!name.trim()) {
-        setError("写一下家里怎么称呼你，比如：佳哥。");
-        return;
-      }
-      if (password.length < 6) {
-        setError("密码至少 6 位。");
-        return;
-      }
-      if (!needsSetup) {
-        if (familyMode === "join" && !inviteCode.trim()) {
-          setError("填一下家庭码（问家里的站长要）。");
-          return;
-        }
-        if (familyMode === "create" && !familyName.trim()) {
-          setError("给新家庭起个名字。");
-          return;
-        }
-      }
-    }
-    setBusy(true);
-    try {
-      if (mode === "login") {
-        await auth.login(username.trim(), password);
-      } else {
-        await auth.register({
-          username: username.trim(),
-          password,
-          name: name.trim(),
-          ...(needsSetup
-            ? {}
-            : {
-                familyMode,
-                familyName: familyName.trim(),
-                inviteCode: inviteCode.trim().toUpperCase(),
-              }),
-        });
-      }
-      onAuthed();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "没连上，稍后再试。");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="relative mx-auto flex min-h-dvh w-full max-w-[430px] flex-col bg-cream text-ink shadow-[0_0_0_1px_var(--line),0_0_64px_rgba(30,16,54,0.22)]">
-      <SafeAreaTopScrim backgroundColor="var(--cream)" />
-      <main className="flex flex-1 flex-col px-5 pb-10 pt-10">
-        <div className="mx-auto flex size-16 items-center justify-center rounded-[22px] bg-tomato text-3xl font-extrabold text-white shadow-[0_16px_36px_-12px_rgba(108,43,217,0.7)]">
-          饭
-        </div>
-        <h1 className="mt-4 text-center text-3xl font-extrabold tracking-tight">家庭点餐</h1>
-        <p className="mt-1.5 text-center text-base font-medium text-dim">菜谱按人分，谁有空谁做。</p>
-
-        <div className="mt-6 rounded-[28px] bg-card p-5 shadow-sm ring-1 ring-line">
-          <div className="flex rounded-full bg-soft p-1" role="group" aria-label="登录还是注册">
-            {(
-              [
-                ["login", "登录"],
-                ["register", "注册"],
-              ] as const
-            ).map(([v, label]) => (
-              <button
-                key={v}
-                type="button"
-                aria-pressed={mode === v}
-                onClick={() => {
-                  setMode(v);
-                  setError("");
-                }}
-                className={`flex-1 cursor-pointer rounded-full py-2.5 text-base font-bold transition-colors ${
-                  mode === v ? "bg-tomato text-white" : "text-dim"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {needsSetup && mode === "register" && (
-            <div className="mt-4 rounded-2xl bg-soft px-4 py-3 text-sm font-medium leading-relaxed text-ink">
-              第一次使用：注册的第一个账号就是
-              <span className="font-extrabold text-tomato">站长</span>
-              ，自动建好家庭并接管现有的菜谱和点单；以后家人注册时填家庭码加入。
-            </div>
-          )}
-
-          <form
-            className="mt-4 space-y-4"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void submit();
-            }}
-          >
-            <div>
-              <label htmlFor="auth-username" className="mb-1.5 block text-base font-bold">
-                用户名
-              </label>
-              <input
-                id="auth-username"
-                name="username"
-                autoComplete="username"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="登录用，2-20 位"
-                maxLength={20}
-                className={inputCls}
-              />
-            </div>
-            {mode === "register" && (
-              <div>
-                <label htmlFor="auth-name" className="mb-1.5 block text-base font-bold">
-                  家里怎么称呼你
-                </label>
-                <input
-                  id="auth-name"
-                  name="nickname"
-                  autoComplete="nickname"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="如：佳哥"
-                  maxLength={12}
-                  className={inputCls}
-                />
-              </div>
-            )}
-            <div>
-              <label htmlFor="auth-password" className="mb-1.5 block text-base font-bold">
-                密码
-              </label>
-              <input
-                id="auth-password"
-                name="password"
-                type="password"
-                autoComplete={mode === "login" ? "current-password" : "new-password"}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={mode === "register" ? "至少 6 位" : "输入密码"}
-                maxLength={100}
-                className={inputCls}
-              />
-            </div>
-
-            {mode === "register" && !needsSetup && (
-              <div>
-                <p className="mb-1.5 text-base font-bold">家庭</p>
-                <div className="flex rounded-full bg-soft p-1" role="group" aria-label="加入还是创建家庭">
-                  {(
-                    [
-                      ["join", "加入已有家庭"],
-                      ["create", "创建新家庭"],
-                    ] as const
-                  ).map(([v, label]) => (
-                    <button
-                      key={v}
-                      type="button"
-                      aria-pressed={familyMode === v}
-                      onClick={() => setFamilyMode(v)}
-                      className={`flex-1 cursor-pointer rounded-full py-2.5 text-sm font-bold transition-colors ${
-                        familyMode === v ? "bg-tomato text-white" : "text-dim"
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <div className="mt-2.5">
-                  {familyMode === "join" ? (
-                    <input
-                      aria-label="家庭码"
-                      name="invite-code"
-                      autoCapitalize="characters"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      value={inviteCode}
-                      onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
-                      placeholder="家庭码（问站长要）"
-                      maxLength={8}
-                      className={`${inputCls} uppercase tracking-[0.2em]`}
-                    />
-                  ) : (
-                    <input
-                      aria-label="新家庭的名字"
-                      value={familyName}
-                      onChange={(e) => setFamilyName(e.target.value)}
-                      placeholder="给新家庭起个名，如：卷哥的家"
-                      maxLength={20}
-                      className={inputCls}
-                    />
-                  )}
-                </div>
-              </div>
-            )}
-
-            {error && (
-              <p role="alert" className="text-base font-medium text-tomato-deep">
-                {error}
-              </p>
-            )}
-
-            <button type="submit" disabled={busy} className={primaryBtnCls}>
-              {busy
-                ? "稍等…"
-                : mode === "login"
-                  ? "登录"
-                  : needsSetup
-                    ? "注册，成为站长"
-                    : familyMode === "create"
-                      ? "注册并创建家庭"
-                      : "注册并加入家庭"}
-            </button>
-          </form>
-        </div>
-
-        <p className="mt-4 text-center text-sm font-medium text-dim">
-          {mode === "login"
-            ? "还没有账号？点上面的「注册」，第一个注册的人自动成为站长。"
-            : "登录状态会记在这台设备上，30 天内不用重新输。"}
-        </p>
-      </main>
-    </div>
-  );
-}
-
-function FamilyGate({ onChanged, onLoggedOut }: { onChanged: () => void; onLoggedOut: () => void }) {
-  const [mode, setMode] = useState<"join" | "create">("join");
-  const [code, setCode] = useState("");
-  const [name, setName] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  const submit = async () => {
-    if (busy) return;
-    setError("");
-    if (mode === "join" && !code.trim()) {
-      setError("填一下家庭码。");
-      return;
-    }
-    if (mode === "create" && !name.trim()) {
-      setError("给家庭起个名字。");
-      return;
-    }
-    setBusy(true);
-    try {
-      if (mode === "join") await api.joinFamily({ code: code.trim().toUpperCase() });
-      else await api.createFamily({ name: name.trim() });
-      onChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "没成功，再试一次。");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="relative mx-auto flex min-h-dvh w-full max-w-[430px] flex-col bg-cream text-ink shadow-[0_0_0_1px_var(--line),0_0_64px_rgba(30,16,54,0.22)]">
-      <SafeAreaTopScrim backgroundColor="var(--cream)" />
-      <main className="flex flex-1 flex-col px-5 pb-10 pt-12">
-        <div className="mx-auto flex size-14 items-center justify-center rounded-[20px] bg-tomato text-2xl font-extrabold text-white shadow-[0_16px_36px_-12px_rgba(108,43,217,0.7)]">
-          家
-        </div>
-        <h1 className="mt-4 text-center text-2xl font-extrabold tracking-tight">你还没进家庭</h1>
-        <p className="mt-2 text-center text-base font-medium leading-relaxed text-dim">
-          填家庭码加入家人的家庭，或者自己建一个新家庭。
-        </p>
-        <div className="mt-6 rounded-[28px] bg-card p-5 shadow-sm ring-1 ring-line">
-          <div className="flex rounded-full bg-soft p-1" role="group" aria-label="加入还是创建家庭">
-            {(
-              [
-                ["join", "加入已有家庭"],
-                ["create", "创建新家庭"],
-              ] as const
-            ).map(([v, label]) => (
-              <button
-                key={v}
-                type="button"
-                aria-pressed={mode === v}
-                onClick={() => {
-                  setMode(v);
-                  setError("");
-                }}
-                className={`flex-1 cursor-pointer rounded-full py-2.5 text-sm font-bold transition-colors ${
-                  mode === v ? "bg-tomato text-white" : "text-dim"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <div className="mt-4">
-            {mode === "join" ? (
-              <input
-                aria-label="家庭码"
-                autoCapitalize="characters"
-                autoCorrect="off"
-                spellCheck={false}
-                value={code}
-                onChange={(e) => setCode(e.target.value.toUpperCase())}
-                placeholder="家庭码（问站长要）"
-                maxLength={8}
-                className={`${inputCls} uppercase tracking-[0.2em]`}
-              />
-            ) : (
-              <input
-                aria-label="新家庭的名字"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="给新家庭起个名"
-                maxLength={20}
-                className={inputCls}
-              />
-            )}
-          </div>
-          {error && (
-            <p role="alert" className="mt-3 text-base font-medium text-tomato-deep">
-              {error}
-            </p>
-          )}
-          <button type="button" onClick={() => void submit()} disabled={busy} className={`${primaryBtnCls} mt-4`}>
-            {busy ? "稍等…" : mode === "join" ? "加入家庭" : "创建家庭"}
-          </button>
-        </div>
-        <button
-          type="button"
-          onClick={async () => {
-            await auth.logout();
-            onLoggedOut();
-          }}
-          className="mx-auto mt-5 min-h-11 cursor-pointer px-4 text-base font-bold text-dim"
-        >
-          退出登录
-        </button>
-      </main>
-    </div>
-  );
-}
-
-function MeSheet({
+function PeopleSheet({
   open,
   onClose,
-  me,
-  family,
-  members,
+  people,
+  onAdd,
+  onRename,
+  onRemove,
   setNotice,
-  onChanged,
-  onLogout,
 }: {
   open: boolean;
   onClose: () => void;
-  me: SessionUser;
-  family: FamilyInfo | null;
-  members: Member[];
+  people: string[];
+  onAdd: (name: string) => void;
+  onRename: (from: string, to: string) => void;
+  onRemove: (name: string) => void;
   setNotice: (s: string) => void;
-  onChanged: () => void;
-  onLogout: () => void | Promise<void>;
 }) {
-  const [nameDraft, setNameDraft] = useState(me.name);
-  const [keyDraft, setKeyDraft] = useState("");
-  const [savingKey, setSavingKey] = useState(false);
-  const [confirmRemove, setConfirmRemove] = useState<number | null>(null);
-  const [confirmRegen, setConfirmRegen] = useState(false);
-  const [confirmLeave, setConfirmLeave] = useState(false);
-  const [confirmLogout, setConfirmLogout] = useState(false);
-
-  useEffect(() => {
-    if (!open) return;
-    setNameDraft(me.name);
-    setKeyDraft("");
-    setSavingKey(false);
-    setConfirmRemove(null);
-    setConfirmRegen(false);
-    setConfirmLeave(false);
-    setConfirmLogout(false);
-  }, [open, me.name]);
-
-  const run = async (fn: () => Promise<unknown>, okMsg: string) => {
-    try {
-      await fn();
-      setNotice(okMsg);
-      onChanged();
-    } catch (e) {
-      setNotice(e instanceof Error ? e.message : "没成功，再试一次。");
-    }
-  };
-
-  const saveName = () => {
-    const n = nameDraft.trim();
-    if (!n || n === me.name) return;
-    void run(() => api.updateMe({ name: n }), `改好了，现在叫「${n}」。`);
-  };
-
-  const saveKey = async () => {
-    const key = keyDraft.trim();
-    if (key.length < 8 || savingKey) return;
-    setSavingKey(true);
-    try {
-      const r = await api.setAiKey({ key });
-      setKeyDraft("");
-      setNotice(`Key 存好了${r.aiKeyHint ? `（${r.aiKeyHint}）` : ""}，AI 写菜谱会用你自己的额度。`);
-      onChanged();
-    } catch (e) {
-      setNotice(e instanceof Error ? e.message : "没存上，再试一次。");
-    } finally {
-      setSavingKey(false);
-    }
-  };
-
-  const copyCode = async () => {
-    if (!family) return;
-    try {
-      await navigator.clipboard.writeText(family.inviteCode);
-      setNotice("家庭码复制好了，发给家人注册时填上。");
-    } catch {
-      setNotice(`家庭码：${family.inviteCode}`);
-    }
-  };
-
-  const roleTag = (m: Member) => (
-    <>
-      {m.isSiteOwner && (
-        <span className="shrink-0 rounded-full bg-[var(--cat-staple-bg)] px-2 py-0.5 text-xs font-bold text-[var(--cat-staple-fg)]">
-          站长
-        </span>
-      )}
-      {m.isOwner && (
-        <span className="shrink-0 rounded-full bg-[var(--cat-meat-bg)] px-2 py-0.5 text-xs font-bold text-[var(--cat-meat-fg)]">
-          家庭主
-        </span>
-      )}
-      {m.isMe && (
-        <span className="shrink-0 rounded-full bg-soft px-2 py-0.5 text-xs font-bold text-dim">我</span>
-      )}
-    </>
-  );
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [newName, setNewName] = useState("");
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
 
   return (
-    <Sheet open={open} onClose={onClose} title="我的">
-      <div className="space-y-7">
-        <section>
-          <h3 className="text-lg font-extrabold tracking-tight">账号</h3>
-          <p className="mt-0.5 text-sm font-medium text-dim">登录名 @{me.username}</p>
-          <div className="mt-3 flex gap-2">
+    <Sheet open={open} onClose={onClose} title="家里人">
+      <div className="space-y-6">
+        <p className="text-base font-medium text-dim">
+          菜谱按人分：加菜时记在谁名下，就是谁的菜谱。改名的话，名下的菜谱和点单一起跟着改。
+        </p>
+        <ul className="space-y-3">
+          {people.map((p) => (
+            <li key={p} className="flex items-center gap-2">
+              <input
+                aria-label={`${p}的名字`}
+                value={drafts[p] ?? p}
+                onChange={(e) => setDrafts((prev) => ({ ...prev, [p]: e.target.value }))}
+                className={`${inputCls} min-w-0 flex-1`}
+              />
+              <Btn
+                variant="soft"
+                className="shrink-0 px-4 py-2.5 text-base"
+                onClick={() => {
+                  const to = (drafts[p] ?? p).trim();
+                  if (!to) {
+                    setNotice("名字不能为空。");
+                    return;
+                  }
+                  onRename(p, to);
+                }}
+              >
+                改名
+              </Btn>
+              {confirmRemove === p ? (
+                <Btn
+                  variant="danger-soft"
+                  className="shrink-0 px-4 py-2.5 text-base"
+                  onClick={() => {
+                    onRemove(p);
+                    setConfirmRemove(null);
+                  }}
+                >
+                  真移？
+                </Btn>
+              ) : (
+                <Btn
+                  variant="ghost"
+                  ariaLabel={`把${p}移出名单`}
+                  className="shrink-0 px-3 py-2.5 text-base text-dim"
+                  onClick={() => setConfirmRemove(p)}
+                >
+                  移出
+                </Btn>
+              )}
+            </li>
+          ))}
+        </ul>
+        <div>
+          <p className="mb-2.5 text-base font-bold">再加一个人</p>
+          <div className="flex gap-2">
             <input
-              aria-label="家里怎么称呼我"
-              value={nameDraft}
-              onChange={(e) => setNameDraft(e.target.value)}
-              maxLength={12}
-              placeholder="家里怎么称呼你"
+              aria-label="新成员的名字"
+              placeholder="名字，如：妈妈"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
               className={`${inputCls} min-w-0 flex-1`}
             />
             <Btn
-              disabled={nameDraft.trim() === "" || nameDraft.trim() === me.name}
-              onClick={saveName}
               className="shrink-0 px-5 py-3"
+              onClick={() => {
+                const name = newName.trim();
+                if (!name) {
+                  setNotice("先写个名字。");
+                  return;
+                }
+                onAdd(name);
+                setNewName("");
+              }}
             >
-              改名
+              加进来
             </Btn>
           </div>
-          <p className="mt-1.5 text-sm font-medium text-dim">改名字后，你名下的菜谱和点单也跟着改。</p>
-        </section>
-
-        {family && (
-          <section>
-            <h3 className="text-lg font-extrabold tracking-tight">家庭</h3>
-            <div className="mt-3 rounded-[20px] bg-soft p-4">
-              <p className="text-base font-extrabold">{family.name}</p>
-              <div className="mt-2 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-dim">家庭码（家人注册时填它加入）</p>
-                  <p className="text-lg font-extrabold tracking-[0.25em] text-tomato">{family.inviteCode}</p>
-                </div>
-                <Btn variant="outline" onClick={() => void copyCode()} className="min-h-11 shrink-0 px-4 py-2 text-sm">
-                  复制
-                </Btn>
-              </div>
-              {family.isOwner && (
-                <div className="mt-1">
-                  {confirmRegen ? (
-                    <div className="flex items-center gap-2">
-                      <Btn
-                        variant="danger-soft"
-                        className="min-h-11 px-4 py-2 text-sm"
-                        onClick={() => {
-                          setConfirmRegen(false);
-                          void run(() => api.regenerateInvite(), "家庭码换新了，旧码作废。");
-                        }}
-                      >
-                        真换？旧码会作废
-                      </Btn>
-                      <Btn variant="ghost" className="min-h-11 px-3 py-2 text-sm text-dim" onClick={() => setConfirmRegen(false)}>
-                        算了
-                      </Btn>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmRegen(true)}
-                      className="min-h-11 cursor-pointer text-sm font-bold text-dim"
-                    >
-                      换个新家庭码（旧码作废）
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <ul className="mt-3 space-y-2">
-              <li className="text-sm font-bold text-dim">家庭成员 · {members.length} 人</li>
-              {members.map((m) => (
-                <li
-                  key={m.id}
-                  className="flex items-center gap-2 rounded-2xl bg-card px-3 py-2 ring-1 ring-line"
-                >
-                  <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-soft text-base font-extrabold text-tomato">
-                    {m.name.slice(0, 1)}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-base font-bold">{m.name}</span>
-                  {roleTag(m)}
-                  {family.isOwner && !m.isMe && (
-                    confirmRemove === m.id ? (
-                      <Btn
-                        variant="danger-soft"
-                        className="min-h-11 shrink-0 px-4 py-2 text-sm"
-                        onClick={() => {
-                          setConfirmRemove(null);
-                          void run(() => api.removeMember({ memberId: m.id }), `「${m.name}」移出家庭了，菜谱还留在家里。`);
-                        }}
-                      >
-                        真移？
-                      </Btn>
-                    ) : (
-                      <Btn
-                        variant="ghost"
-                        ariaLabel={`把${m.name}移出家庭`}
-                        className="min-h-11 shrink-0 px-3 py-2 text-sm text-dim"
-                        onClick={() => setConfirmRemove(m.id)}
-                      >
-                        移出
-                      </Btn>
-                    )
-                  )}
-                </li>
-              ))}
-            </ul>
-
-            {!family.isOwner && (
-              <div className="mt-2">
-                {confirmLeave ? (
-                  <div className="flex items-center gap-2">
-                    <Btn
-                      variant="danger-soft"
-                      className="min-h-11 px-4 py-2 text-sm"
-                      onClick={() => {
-                        setConfirmLeave(false);
-                        void run(() => api.leaveFamily(), "你退出这个家庭了。");
-                      }}
-                    >
-                      真退出？
-                    </Btn>
-                    <Btn variant="ghost" className="min-h-11 px-3 py-2 text-sm text-dim" onClick={() => setConfirmLeave(false)}>
-                      算了
-                    </Btn>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmLeave(true)}
-                    className="min-h-11 cursor-pointer text-sm font-bold text-dim"
-                  >
-                    退出这个家庭
-                  </button>
-                )}
-              </div>
-            )}
-          </section>
-        )}
-
-        <section>
-          <h3 className="text-lg font-extrabold tracking-tight">AI 写菜谱</h3>
-          {me.isSiteOwner ? (
-            <p className="mt-2 rounded-2xl bg-soft px-4 py-3 text-sm font-medium leading-relaxed text-ink">
-              你是站长：AI 菜谱用 Cloudflare 里部署的 DeepSeek 密钥，token 费用记在站长自己的账上。
-              家里其他成员要用 AI，得填他们自己的 Key，不会花你的额度。
-            </p>
-          ) : (
-            <>
-              <p className="mt-2 text-sm font-medium leading-relaxed text-dim">
-                站长的 DeepSeek 额度只给站长本人用。想用 AI 写菜谱，填你自己的 DeepSeek API Key（花你自己的额度）；
-                不填就不用 AI，其他功能照常用。
-              </p>
-              {me.hasAiKey && (
-                <div className="mt-3 flex items-center justify-between gap-2 rounded-2xl bg-soft px-4 py-2.5">
-                  <span className="text-base font-bold">已填自己的 Key（{me.aiKeyHint || "已保存"}）</span>
-                  <Btn
-                    variant="ghost"
-                    className="min-h-11 shrink-0 px-3 py-2 text-sm text-dim"
-                    onClick={() => void run(() => api.setAiKey({ key: "" }), "自己的 Key 清除好了。")}
-                  >
-                    清除
-                  </Btn>
-                </div>
-              )}
-              <div className="mt-3 flex gap-2">
-                <input
-                  aria-label="我的 DeepSeek API Key"
-                  type="password"
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={keyDraft}
-                  onChange={(e) => setKeyDraft(e.target.value)}
-                  placeholder="sk-… 粘贴你自己的 Key"
-                  maxLength={200}
-                  className={`${inputCls} min-w-0 flex-1`}
-                />
-                <Btn
-                  disabled={keyDraft.trim().length < 8 || savingKey}
-                  onClick={() => void saveKey()}
-                  className="shrink-0 px-5 py-3"
-                >
-                  {savingKey ? "存着…" : "保存"}
-                </Btn>
-              </div>
-              <p className="mt-1.5 text-xs font-medium text-dim">
-                Key 加密存在本站数据库里，只用来替你调 AI；到 DeepSeek 开放平台就能创建。
-              </p>
-            </>
-          )}
-        </section>
-
-        <section className="pb-2">
-          {confirmLogout ? (
-            <div className="flex gap-2">
-              <Btn
-                variant="danger-soft"
-                className="h-12 flex-1 py-3 text-base"
-                onClick={() => {
-                  setConfirmLogout(false);
-                  void onLogout();
-                }}
-              >
-                真退出登录？
-              </Btn>
-              <Btn variant="soft" className="h-12 px-5 py-3 text-base" onClick={() => setConfirmLogout(false)}>
-                算了
-              </Btn>
-            </div>
-          ) : (
-            <Btn variant="soft" onClick={() => setConfirmLogout(true)} className="h-12 w-full py-3 text-base">
-              退出登录
-            </Btn>
-          )}
-        </section>
+        </div>
       </div>
     </Sheet>
   );
 }
 
+/* ---------- 点菜 ---------- */
 
 function DishCard({
   name,
@@ -1803,6 +1340,7 @@ function DishCard({
   spice,
   ingredients,
   steps,
+  source,
   tag,
   extraMeta,
   image,
@@ -1819,6 +1357,7 @@ function DishCard({
   spice: number;
   ingredients: string;
   steps: string;
+  source?: string;
   tag?: string;
   extraMeta?: string;
   image?: string;
@@ -1831,7 +1370,9 @@ function DishCard({
 }) {
   const c = CAT_STYLE[category];
   const [imgOk, setImgOk] = useState(true);
-  const showImg = Boolean(image) && imgOk;
+  const borrowed = image ?? dishImageFor(name);
+  const emoji = dishEmojiFor(name);
+  const showImg = Boolean(borrowed) && imgOk;
   return (
     <Reveal delay={Math.min(index % 6, 5) * 0.05} className="h-full">
       <TiltedSpotlightCard className="rounded-[24px] bg-card shadow-[0_10px_28px_-16px_rgba(30,16,54,0.35)] ring-1 ring-line">
@@ -1841,25 +1382,34 @@ function DishCard({
             aria-expanded={open}
             aria-label={`${name}做法`}
             onClick={onToggleOpen}
-            className="relative block h-28 w-full cursor-pointer overflow-hidden text-left"
+            className="relative block h-32 w-full cursor-pointer overflow-hidden text-left"
             style={{ backgroundColor: c.bg }}
           >
             {showImg ? (
               <img
-                src={image}
+                src={borrowed}
                 alt={`${name}成品图`}
                 loading="lazy" decoding="async"
                 onError={() => setImgOk(false)}
                 className="absolute inset-0 h-full w-full object-cover"
               />
-            ) : (
-              <span
-                aria-hidden
-                className="absolute inset-0 flex items-center justify-center text-6xl"
-                style={{ filter: "saturate(0.9)" }}
-              >
-                {dishIcon(name, category)}
+            ) : emoji ? (
+              <span aria-hidden className="absolute inset-0 flex items-center justify-center text-7xl">
+                {emoji}
               </span>
+            ) : (
+              <>
+                <span
+                  aria-hidden
+                  className="absolute -right-1 -top-4 text-[92px] font-extrabold leading-none opacity-25"
+                  style={{ color: c.fg }}
+                >
+                  {name.slice(0, 1)}
+                </span>
+                <span className="absolute bottom-2.5 left-3.5 text-4xl font-extrabold" style={{ color: c.fg }}>
+                  {name.slice(0, 1)}
+                </span>
+              </>
             )}
             {tag && (
               <span className="absolute right-3 top-3 rounded-full bg-white/85 px-2.5 py-0.5 text-xs font-bold text-tomato-deep">
@@ -1874,89 +1424,54 @@ function DishCard({
           </button>
 
           <div className="flex flex-1 flex-col p-3.5">
-            <div className="flex items-start justify-between gap-1">
-              <button
-                type="button"
-                aria-expanded={open}
-                aria-label={`${name}做法`}
-                onClick={onToggleOpen}
-                className="min-w-0 flex-1 cursor-pointer text-left"
-              >
-                <span
-                  className={`block font-extrabold leading-tight tracking-tight ${
-                    name.length > 6 ? "text-lg" : "text-xl"
-                  }`}
-                >
-                  {name}
-                </span>
-                <span className="mt-1 block text-sm font-medium text-dim">
-                  {category}
-                  {minutes > 0 ? ` · 约${minutes}分钟` : ""}
-                  {extraMeta ? ` · ${extraMeta}` : ""}
-                </span>
-                {ingredients && (
-                  <span className="mt-1 line-clamp-2 block text-sm leading-snug text-dim">{ingredients}</span>
-                )}
-              </button>
-              <motion.button
-                type="button"
-                aria-expanded={open}
-                aria-label={open ? `收起${name}做法` : `展开${name}做法`}
-                onClick={onToggleOpen}
-                whileTap={{ scale: 0.9 }}
-                transition={springTap}
-                className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-soft text-base font-bold text-tomato"
-              >
-                <span aria-hidden className={`inline-block transition-transform ${open ? "rotate-180" : ""}`}>
-                  ▾
-                </span>
-              </motion.button>
-            </div>
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-label={`${name}做法`}
+              onClick={onToggleOpen}
+              className="cursor-pointer text-left"
+            >
+              <span className="block text-xl font-extrabold leading-tight tracking-tight">{name}</span>
+              <span className="mt-1 block text-sm font-medium text-dim">
+                {category} · {minutesLabel(minutes)}
+                {extraMeta ? ` · ${extraMeta}` : ""}
+              </span>
+              {ingredients && (
+                <span className="mt-1 line-clamp-2 block text-sm leading-snug text-dim">{ingredients}</span>
+              )}
+            </button>
 
             <Expand open={open}>
               <div className="mt-3 border-t border-line pt-3">
-                <RecipeSteps ingredients={ingredients} steps={steps} />
+                <RecipeSteps ingredients={ingredients} steps={steps} source={source} />
               </div>
             </Expand>
 
-            <div className="mt-auto pt-3">
+            <div className="mt-auto flex items-center justify-between pt-3">
+              <Btn variant="ghost" ariaLabel={open ? `收起${name}做法` : `展开${name}做法`} ariaExpanded={open} onClick={onToggleOpen} className="min-h-11 px-2 py-2 text-sm text-tomato">
+                {open ? "收起" : "做法"}
+              </Btn>
               {qty > 0 ? (
-                <motion.div
-                  key="stepper"
-                  initial={{ scale: 0.9 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ type: "spring", stiffness: 460, damping: 26 }}
-                  className="flex items-center justify-between gap-1 rounded-full bg-soft p-1"
-                >
-                  <Btn
-                    variant="outline"
-                    ariaLabel={`${name}少一份`}
-                    onClick={() => onQty(qty - 1)}
-                    className="size-11 shrink-0 text-lg"
+                  <motion.span
+                    key="stepper"
+                    initial={{ scale: 0.8 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    transition={{ type: "spring", stiffness: 460, damping: 26 }}
                   >
-                    −
-                  </Btn>
-                  <span className="text-base font-extrabold">已点 {qty}</span>
-                  <Btn
-                    ariaLabel={`${name}多一份`}
-                    onClick={() => onQty(Math.min(9, qty + 1))}
-                    className="size-11 shrink-0 text-lg"
+                    <Stepper qty={qty} name={name} onChange={onQty} />
+                  </motion.span>
+                ) : (
+                  <motion.span
+                    key="add"
+                    initial={{ scale: 0.8 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    transition={{ type: "spring", stiffness: 460, damping: 26 }}
                   >
-                    ＋
-                  </Btn>
-                </motion.div>
-              ) : (
-                <motion.div
-                  key="add"
-                  initial={{ scale: 0.9 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ type: "spring", stiffness: 460, damping: 26 }}
-                >
-                  <Btn ariaLabel={`点${name}`} onClick={onAdd} className="min-h-12 w-full py-2.5 text-base">
-                    ＋ 点它
-                  </Btn>
-                </motion.div>
-              )}
+                    <Btn ariaLabel={`点${name}`} onClick={onAdd} className="min-h-11 px-5 py-2 text-base">
+                      ＋ 点它
+                    </Btn>
+                  </motion.span>
+                )}
             </div>
           </div>
         </div>
@@ -1967,29 +1482,61 @@ function DishCard({
 
 function OrderTab({
   data,
-  members,
   pending,
   cart,
   addToCart,
   setQty,
   goPending,
   setNotice,
+  myName,
 }: {
   data: State;
-  members: Member[];
   pending: Order[];
   cart: CartItem[];
   addToCart: (item: Omit<CartItem, "qty" | "note">) => void;
   setQty: (key: string, qty: number) => void;
   goPending: () => void;
   setNotice: (s: string) => void;
+  myName: string;
 }) {
   const [query, setQuery] = useState("");
   const [cat, setCat] = useState<"全部" | "收藏" | Category>("全部");
   const [freeName, setFreeName] = useState("");
   const [openKey, setOpenKey] = useState<string | null>(null);
   const reduce = useReducedMotion();
+  const queryClient = useQueryClient();
 
+  /* 搜不到时记到想吃清单：只是想吃，不算谁会做；谁会做谁认领 */
+  const addWish = useMutation({
+    mutationFn: (name: string) => api.addWish({ name, wantedBy: myName, note: "" }),
+    onSuccess: (_r, name) =>
+      setNotice(`「${name}」记到想吃清单了，谁会做谁认领，不算谁的拿手菜。`),
+    onError: () => setNotice("没记上，再试一次。"),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["state"] }),
+  });
+  const claimWish = useMutation({
+    mutationFn: (w: State["wishes"][number]) =>
+      api.claimWish({ id: w.id, owner: myName, dish: dishPayloadFor(w.name, myName) }),
+    onSuccess: (r, w) =>
+      setNotice(
+        r.added
+          ? `「${w.name}」认领好了，进${myName}的菜谱，家里人马上能点。`
+          : `「${w.name}」你已经有了，从想吃清单划掉。`,
+      ),
+    onError: () => setNotice("没认领上，再试一次。"),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["state"] }),
+  });
+  const deleteWish = useMutation({
+    mutationFn: (id: number) => api.deleteWish({ id }),
+    onError: () => setNotice("没划掉，再试一次。"),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["state"] }),
+  });
+  const [wishName, setWishName] = useState("");
+
+  /* Hero 滚动视差：真正滚动的是外壳根容器 [data-generated-space-root]，window 不滚，
+     旧写法绑 window 的 useScroll 在空间里纹丝不动，视差从来没生效过。
+     改成自己监听根容器的 scroll 事件驱动 MotionValue（找不到容器时回退 window，
+     Cloudflare 版是普通页面滚动）。 */
   const scrollY = useMotionValue(0);
   useEffect(() => {
     const root = document.querySelector<HTMLElement>("[data-generated-space-root]");
@@ -2011,41 +1558,20 @@ function OrderTab({
   const home = data.dishes.filter(
     (d) => (cat !== "收藏" || d.favorite) && match(d.name, d.category, d.ingredients),
   );
-  const recommended = CATALOG.filter(
+  /* 推荐分层：默认只摆 26 道精选（有图）；选了具体分类或在搜，整个 101 道的库都翻出来 */
+  const browsing = cat !== "全部" || query.trim() !== "";
+  const recommendedAll = CATALOG.filter(
     (c) => !homeNames.has(c.name) && cat !== "收藏" && match(c.name, c.category, c.ingredients),
   );
-  const q = query.trim();
-  const hitQuery = (c: CatalogDish) =>
-    q === "" ||
-    c.name.includes(q) ||
-    c.ingredients.includes(q) ||
-    (c.aliases ?? []).some((a) => a.includes(q));
-  const extraHits =
-    cat === "收藏" || (q === "" && cat === "全部")
-      ? []
-      : RECIPE_LIBRARY.filter(
-          (c) =>
-            !homeNames.has(c.name) &&
-            !CATALOG_NAMES.has(c.name) &&
-            (cat === "全部" || c.category === cat) &&
-            hitQuery(c),
-        );
-  const discovered = [
-    ...recommended.map((c) => ({ c, key: `cat-${c.name}` })),
-    ...extraHits.map((c) => ({ c, key: `lib-${c.name}` })),
-  ];
-  const discoveryTitle = q
-    ? "菜谱里还搜到"
-    : cat !== "全部" && cat !== "收藏"
-      ? `更多${cat}`
-      : "家常推荐";
-  const groups = groupByOwner(home, members);
+  const recommended = browsing ? recommendedAll : recommendedAll.filter((c) => isFeatured(c.name));
+  const hiddenCount = recommendedAll.length - recommended.length;
+  const totalDishes = data.dishes.length + CATALOG.filter((c) => !homeNames.has(c.name)).length;
   const todayPending = pending.filter((o) => o.mealDate === dateStr(new Date()));
 
   const pickRandom = () => {
     const pool: Omit<CartItem, "qty" | "note">[] = [
       ...data.dishes.map((d) => ({ key: `dish-${d.id}`, dishId: d.id, name: d.name, minutes: d.minutes, newDish: null })),
-      ...CATALOG.filter((c) => !homeNames.has(c.name)).map((c) => ({
+      ...CATALOG.filter((c) => !homeNames.has(c.name) && isFeatured(c.name)).map((c) => ({
         key: `cat-${c.name}`,
         dishId: null,
         name: c.name,
@@ -2061,28 +1587,46 @@ function OrderTab({
   };
 
   const qtyOf = (key: string) => cart.find((c) => c.key === key)?.qty ?? 0;
-  const freeMatch = useMemo(() => (freeName.trim() ? matchRecipe(freeName) : null), [freeName]);
-  const freeHit = freeMatch?.exact ? freeMatch : null;
-  const freeHits = useMemo(
-    () =>
-      freeName.trim() && !freeMatch?.exact
-        ? suggestRecipes(freeName, 3).filter((c) => normalizeName(c.name) !== normalizeName(freeName))
-        : [],
-    [freeName, freeMatch],
-  );
+
+  /* 自由菜名：内置菜库认识的（含别名）按下单带参考做法快照，不算谁会做；不认识的先按名字点 */
+  const freeFound = freeName.trim() !== "" ? findCatalog(freeName) : null;
+  const addFree = () => {
+    const raw = freeName.trim();
+    if (!raw) {
+      setNotice("先写个菜名。");
+      return;
+    }
+    if (freeFound) {
+      addToCart({
+        key: `cat-${freeFound.name}`,
+        dishId: null,
+        name: freeFound.name,
+        minutes: freeFound.minutes,
+        newDish: freeFound,
+      });
+      setFreeName("");
+      setNotice(`${freeFound.name} 已加入点单，带参考做法，不算谁会做。`);
+      return;
+    }
+    addToCart({ key: `free-${raw}`, dishId: null, name: raw, minutes: null, newDish: null });
+    setFreeName("");
+    setNotice(`${raw} 已加入点单。`);
+  };
 
   return (
     <div>
+      {/* Hero：Aceternity 极光 + React Bits 拆字标题 + 磁吸按钮 */}
       <motion.div
         style={reduce ? undefined : { scale: heroScale, y: heroY, opacity: heroOpacity }}
         className="mt-4"
       >
         <AuroraBackground className="rounded-[28px] bg-gradient-to-br from-[#8b5cf6] via-tomato to-[#4c1d95] shadow-[0_24px_44px_-18px_rgba(108,43,217,0.75)]">
+          {/* GSAP 视差大字 + three 3D 小碗，纯装饰不挡操作 */}
           <ParallaxLayer className="absolute -right-3 -top-8 select-none text-[150px] font-extrabold leading-none text-white/10">
             饭
           </ParallaxLayer>
           <HeroBowl className="absolute -right-5 top-7 size-40" />
-          <div className="relative px-5 py-5 text-white">
+          <div className="relative px-5 py-6 text-white">
             <motion.p
               initial={reduce ? false : { y: 12 }}
               animate={{ opacity: 1, y: 0 }}
@@ -2114,7 +1658,7 @@ function OrderTab({
                 </Btn>
               </Magnet>
               <span className="rounded-full bg-white/20 px-3.5 py-1.5 text-sm font-bold text-white backdrop-blur">
-                共 {data.dishes.length + recommended.length} 道菜
+                共 {totalDishes} 道菜
               </span>
             </motion.div>
           </div>
@@ -2137,13 +1681,14 @@ function OrderTab({
         </Reveal>
       )}
 
-      <div className="sticky top-[env(safe-area-inset-top)] z-20 -mx-4 mt-5 bg-cream/95 px-4 pb-2 pt-2 backdrop-blur">
+      <Reveal className="mt-5">
         <div className="relative">
           <span aria-hidden className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-lg text-dim">
             ⌕
           </span>
           <input
             type="search"
+            {...FIELDS.addWish.name}
             aria-label="搜菜"
             placeholder="搜菜名或食材"
             value={query}
@@ -2161,21 +1706,23 @@ function OrderTab({
             </Btn>
           )}
         </div>
+      </Reveal>
+
+      <Reveal className="mt-4">
         <PillGroup
           label="按分类看"
           layoutId="cat-pill"
           options={["全部", "收藏", ...CATEGORIES]}
           value={cat}
           onChange={(v) => setCat(v as "全部" | "收藏" | Category)}
-          className="no-scrollbar mt-3 flex-nowrap overflow-x-auto"
         />
-      </div>
+      </Reveal>
 
-      {groups.map((g) => (
-        <Fragment key={g.key}>
-          <SectionHead title={g.title} sub={`${g.list.length} 道`} />
+      {home.length > 0 && (
+        <>
+          <SectionHead title="家人的拿手菜" sub={`${home.length} 道`} />
           <ul className="mt-4 grid grid-cols-2 items-stretch gap-3">
-            {g.list.map((d, i) => {
+            {home.map((d, i) => {
               const key = `dish-${d.id}`;
               return (
                 <li key={key} className="h-full">
@@ -2187,9 +1734,10 @@ function OrderTab({
                     spice={d.spice}
                     ingredients={d.ingredients}
                     steps={d.steps}
-                    image={dishImage(d.image, d.name)}
+                    source={d.stepsSource}
+                    image={DISH_IMAGES[d.name]}
                     extraMeta={[
-                      g.key === "rest" && d.owner ? `${d.owner}的` : "",
+                      d.owner ? `${d.owner}的` : "",
                       d.timesOrdered > 0 ? `点过${d.timesOrdered}次` : "",
                       d.favorite ? "收藏" : "",
                     ]
@@ -2198,49 +1746,76 @@ function OrderTab({
                     qty={qtyOf(key)}
                     open={openKey === key}
                     onToggleOpen={() => setOpenKey(openKey === key ? null : key)}
-                    onAdd={() => addToCart({ key, dishId: d.id, name: d.name, minutes: d.minutes, newDish: null })}
+                    onAdd={() =>
+                      addToCart({
+                        key,
+                        dishId: d.id,
+                        name: d.name,
+                        minutes: d.minutes > 0 ? d.minutes : null,
+                        newDish: null,
+                        ownerName: d.owner || undefined,
+                      })
+                    }
                     onQty={(q) => setQty(key, q)}
                   />
                 </li>
               );
             })}
           </ul>
-        </Fragment>
-      ))}
-
-      {discovered.length > 0 && (
-        <>
-          <SectionHead
-            title={discoveryTitle}
-            sub="点过就进我家菜谱"
-          />
-          <ul className="mt-4 grid grid-cols-2 items-stretch gap-3">
-            {discovered.map(({ c, key }, i) => (
-              <li key={key} className="h-full">
-                <DishCard
-                  index={i}
-                  name={c.name}
-                  category={c.category}
-                  minutes={c.minutes}
-                  spice={c.spice}
-                  ingredients={c.ingredients}
-                  steps={c.steps}
-                  image={dishImage(undefined, c.name)}
-                  tag="推荐"
-                  qty={qtyOf(key)}
-                  open={openKey === key}
-                  onToggleOpen={() => setOpenKey(openKey === key ? null : key)}
-                  onAdd={() => addToCart({ key, dishId: null, name: c.name, minutes: c.minutes, newDish: c })}
-                  onQty={(q) => setQty(key, q)}
-                />
-              </li>
-            ))}
-          </ul>
         </>
       )}
 
-      {home.length === 0 && discovered.length === 0 && (
-        <p className="py-12 text-center text-lg font-medium text-dim">没找到这道菜，下面直接写菜名点。</p>
+      {recommended.length > 0 && (
+        <>
+          <SectionHead title="内置菜库" sub={browsing ? `${recommended.length} 道` : "点时带参考做法 · 不算谁会做"} />
+          <ul className="mt-4 grid grid-cols-2 items-stretch gap-3">
+            {recommended.map((c, i) => {
+              const key = `cat-${c.name}`;
+              return (
+                <li key={key} className="h-full">
+                  <DishCard
+                    index={i}
+                    name={c.name}
+                    category={c.category}
+                    minutes={c.minutes}
+                    spice={c.spice}
+                    ingredients={c.ingredients}
+                    steps={c.steps}
+                    image={DISH_IMAGES[c.name]}
+                    source="catalog"
+                    tag="菜库"
+                    qty={qtyOf(key)}
+                    open={openKey === key}
+                    onToggleOpen={() => setOpenKey(openKey === key ? null : key)}
+                    onAdd={() => addToCart({ key, dishId: null, name: c.name, minutes: c.minutes, newDish: c })}
+                    onQty={(q) => setQty(key, q)}
+                  />
+                </li>
+              );
+            })}
+          </ul>
+          {hiddenCount > 0 && (
+            <p className="mt-4 text-center text-sm font-medium text-dim">
+              还有 {hiddenCount} 道在菜库里，选个分类或搜菜名、食材就能翻到。
+            </p>
+          )}
+        </>
+      )}
+
+      {home.length === 0 && recommended.length === 0 && (
+        <div className="py-12 text-center">
+          <p className="text-lg font-medium text-dim">没找到这道菜，下面直接写菜名点。</p>
+          {query.trim() !== "" && (
+            <Btn
+              variant="outline"
+              disabled={addWish.isPending}
+              onClick={() => addWish.mutate(query.trim())}
+              className="mt-4 min-h-11 px-5 py-2.5 text-base"
+            >
+              把「{query.trim()}」记到想吃清单
+            </Btn>
+          )}
+        </div>
       )}
 
       <Reveal className="mt-8">
@@ -2253,62 +1828,106 @@ function OrderTab({
               value={freeName}
               onChange={(e) => setFreeName(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  addFree();
+                }
+              }}
+              className={`${inputCls} min-w-0 flex-1`}
+            />
+            <Btn className="shrink-0 px-5 py-3" onClick={addFree}>
+              加入点单
+            </Btn>
+          </div>
+          {freeFound && (
+            <p className="mt-2.5 text-sm font-semibold text-leaf">
+              内置菜库有「{freeFound.name}」的参考做法：下单会带上，不算谁会做这道菜。
+            </p>
+          )}
+        </div>
+      </Reveal>
+
+      {/* 想吃清单：想吃但还没人会做的，谁会做谁认领，认领了才进认领人的菜谱 */}
+      <SectionHead title="想吃清单" sub="还没人会做 · 谁会做谁认领" />
+      <Reveal className="mt-4">
+        <div className="rounded-[24px] bg-card p-5 shadow-sm ring-1 ring-line">
+          {data.wishes.length === 0 ? (
+            <p className="text-base font-medium text-dim">
+              还没记。想吃哪道、家里还没人会做的，写在这儿，等会做的人认领。
+            </p>
+          ) : (
+            <ul className="space-y-3">
+              {data.wishes.map((w) => (
+                <li key={w.id} className="flex items-center gap-2">
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-lg font-bold">{w.name}</span>
+                    <span className="block text-sm font-medium text-dim">
+                      {w.wantedBy}想吃{w.note ? ` · ${w.note}` : ""}
+                    </span>
+                  </span>
+                  <Btn
+                    variant="leaf"
+                    disabled={claimWish.isPending}
+                    onClick={() => claimWish.mutate(w)}
+                    className="min-h-11 shrink-0 px-4 py-2 text-sm"
+                  >
+                    我会做，认领
+                  </Btn>
+                  <Btn
+                    variant="ghost"
+                    ariaLabel={`把${w.name}从想吃清单划掉`}
+                    disabled={deleteWish.isPending}
+                    onClick={() => deleteWish.mutate(w.id)}
+                    className="size-11 shrink-0 text-dim"
+                  >
+                    ×
+                  </Btn>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="mt-4 flex gap-2 border-t border-line pt-4">
+            <input
+              {...FIELDS.addWish.name}
+              aria-label="想吃的菜名"
+              placeholder="想吃哪道？如：佛跳墙"
+              value={wishName}
+              onChange={(e) => setWishName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  const name = wishName.trim();
+                  if (name) {
+                    addWish.mutate(name);
+                    setWishName("");
+                  }
+                }
               }}
               className={`${inputCls} min-w-0 flex-1`}
             />
             <Btn
               className="shrink-0 px-5 py-3"
+              disabled={addWish.isPending}
               onClick={() => {
-                const name = freeName.trim();
+                const name = wishName.trim();
                 if (!name) {
                   setNotice("先写个菜名。");
                   return;
                 }
-                const recipe = freeHit?.recipe ?? null;
-                const dishName = recipe ? recipe.name : name;
-                addToCart({
-                  key: `free-${dishName}`,
-                  dishId: null,
-                  name: dishName,
-                  minutes: recipe?.minutes ?? null,
-                  newDish: recipe,
-                });
-                setFreeName("");
-                setNotice(
-                  recipe ? `${dishName} 已加入点单，会带上做法。` : `${dishName} 已加入点单。`,
-                );
+                addWish.mutate(name);
+                setWishName("");
               }}
             >
-              加入点单
+              记下来
             </Btn>
           </div>
-          {freeHit && (
-            <p aria-live="polite" className="mt-2 text-sm font-medium leading-relaxed text-dim">
-              内置菜谱认识这道菜，下单会带上做法，做完自动收进自家菜谱。
-            </p>
-          )}
-          {freeHits.length > 0 && (
-            <div role="group" aria-label="菜名建议" aria-live="polite" className="mt-2 flex flex-wrap items-center gap-1.5">
-              <span className="text-sm font-medium text-dim">是不是：</span>
-              {freeHits.map((c) => (
-                <button
-                  key={c.name}
-                  type="button"
-                  onClick={() => setFreeName(c.name)}
-                  className="flex min-h-11 cursor-pointer items-center rounded-full bg-soft px-3.5 text-sm font-bold text-ink"
-                >
-                  {c.name}
-                </button>
-              ))}
-            </div>
-          )}
         </div>
       </Reveal>
     </div>
   );
 }
 
+/* ---------- 待做 ---------- */
 
 function PendingTab({
   orders,
@@ -2399,6 +2018,9 @@ function PendingTab({
                     <p className="mt-0.5 text-base text-dim">
                       {o.orderedBy}点的 · 做好 {doneCount}/{o.items.length}
                     </p>
+                    <p className="mt-0.5 text-base font-semibold text-tomato">
+                      {o.status === "待做" ? "还没人接手，谁有空谁接" : "已有人接手，正在做"}
+                    </p>
                     {o.note && <p className="mt-0.5 text-base font-medium text-tomato">备注：{o.note}</p>}
                   </div>
                   <StatusChip status={o.status} />
@@ -2445,21 +2067,7 @@ function PendingTab({
                               </motion.span>
                             )}
                         </motion.button>
-                        {dishImage(it.image, it.dishName) ? (
-                          <img
-                            src={dishImage(it.image, it.dishName)}
-                            alt={`${it.dishName}成品图`}
-                            loading="lazy" decoding="async"
-                            className="size-11 shrink-0 rounded-full object-cover ring-1 ring-line"
-                          />
-                        ) : (
-                          <span
-                            aria-hidden
-                            className="flex size-11 shrink-0 items-center justify-center rounded-full bg-soft text-xl"
-                          >
-                            {dishIcon(it.dishName)}
-                          </span>
-                        )}
+                        <DishThumb name={it.dishName} shape="round" />
                         <button
                           type="button"
                           aria-expanded={openItem === it.id}
@@ -2476,7 +2084,8 @@ function PendingTab({
                             {it.qty > 1 && <span className="text-base text-tomato"> ×{it.qty}</span>}
                           </span>
                           <span className="block text-sm font-medium text-dim">
-                            {it.minutes != null && it.minutes > 0 ? `约${it.minutes}分钟` : ""}
+                            {it.owner ? `${it.owner}的拿手菜 · ` : ""}
+                            {it.minutes != null ? `约${it.minutes}分钟` : ""}
                             {it.note ? ` · ${it.note}` : ""}
                             {it.steps ? " · 点看做法" : ""}
                           </span>
@@ -2484,7 +2093,7 @@ function PendingTab({
                       </div>
                       <Expand open={openItem === it.id}>
                         <div className="pb-3 pl-14">
-                          <RecipeSteps ingredients={it.ingredients} steps={it.steps} />
+                          <RecipeSteps ingredients={it.ingredients} steps={it.steps} source={it.stepsSource} />
                         </div>
                       </Expand>
                     </li>
@@ -2586,6 +2195,348 @@ function PendingTab({
   );
 }
 
+/* ---------- 加我的拿手菜：勾选认领 / 报菜名 两个入口 ---------- */
+
+const BATCH_MAX = 30;
+
+type BatchPreviewItem = {
+  raw: string;
+  finalName: string;
+  kind: "ready" | "plain" | "have" | "dup";
+  dish: CatalogDish | null;
+};
+
+function BatchAddSheet({
+  open,
+  onClose,
+  people,
+  myName,
+  dishes,
+  setNotice,
+  onDetailed,
+}: {
+  open: boolean;
+  onClose: () => void;
+  people: string[];
+  myName: string;
+  dishes: Dish[];
+  setNotice: (s: string) => void;
+  onDetailed: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [mode, setMode] = useState<"pick" | "names">("pick");
+  const [owner, setOwner] = useState(myName);
+  /* 每次打开默认记在当前身份名下，回到勾选模式 */
+  useEffect(() => {
+    if (open) {
+      setOwner(myName);
+      setMode("pick");
+    }
+  }, [open, myName]);
+
+  const ownerName = owner === "" ? "未署名" : owner;
+  /* 按人算已有：同一个人同名才算重复，别人有同名菜不挡着自己再录一份 */
+  const ownedNames = useMemo(
+    () => new Set(dishes.filter((d) => d.owner === owner).map((d) => d.name)),
+    [dishes, owner],
+  );
+
+  /* ---- 勾选认领 ---- */
+  const [pickQuery, setPickQuery] = useState("");
+  const [pickCat, setPickCat] = useState<"全部" | Category>("全部");
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const pickList = CATALOG.filter(
+    (c) =>
+      (pickCat === "全部" || c.category === pickCat) &&
+      (pickQuery.trim() === "" ||
+        c.name.includes(pickQuery.trim()) ||
+        c.ingredients.includes(pickQuery.trim())),
+  );
+  const togglePick = (name: string) =>
+    setChecked((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+
+  /* ---- 报菜名 ---- */
+  const [text, setText] = useState("");
+  const preview = useMemo<BatchPreviewItem[]>(() => {
+    const parts = text
+      .split(/[\n、，,；;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const seen = new Set<string>();
+    return parts.map((raw) => {
+      const dish = findCatalog(raw);
+      /* 名字永远按用户写的存，不强行改成菜库的标准名；
+         别名命中（如西红柿炒鸡蛋）只借菜库那道的做法，不改名 */
+      const finalName = raw;
+      if (ownedNames.has(finalName)) return { raw, finalName, kind: "have" as const, dish };
+      if (seen.has(finalName)) return { raw, finalName, kind: "dup" as const, dish };
+      seen.add(finalName);
+      return { raw, finalName, kind: dish ? ("ready" as const) : ("plain" as const), dish };
+    });
+  }, [text, ownedNames]);
+  const addable = preview.filter((i) => i.kind === "ready" || i.kind === "plain");
+  const overflow = addable.length > BATCH_MAX;
+  const toAdd = addable.slice(0, BATCH_MAX);
+
+  const submit = useMutation({
+    mutationFn: () =>
+      mode === "pick"
+        ? api.batchAddDishes({
+            dishes: CATALOG.filter((c) => checked.has(c.name)).map((c) => ({
+              ...c,
+              owner,
+              stepsSource: "catalog" as const,
+            })),
+          })
+        : api.batchAddDishes({
+            dishes: toAdd.map((i) =>
+              i.dish
+                ? { ...i.dish, name: i.finalName, owner, stepsSource: "catalog" as const }
+                : {
+                    name: i.finalName,
+                    category: guessCategory(i.finalName),
+                    ingredients: "",
+                    steps: "",
+                    minutes: 0,
+                    spice: -1,
+                    owner,
+                    stepsSource: "" as const,
+                  },
+            ),
+          }),
+    onSuccess: (r) => {
+      setNotice(
+        `加好了 ${r.added.length} 道，进${ownerName}的菜谱，家里人马上能点。` +
+          (r.skipped.length > 0 ? ` ${r.skipped.length} 道${ownerName}已经有了，跳过。` : ""),
+      );
+      setText("");
+      setChecked(new Set());
+      onClose();
+    },
+    onError: () => setNotice("没存上，再试一次。"),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["state"] }),
+  });
+
+  const pickCount = [...checked].filter((n) => !ownedNames.has(n)).length;
+  const canSubmit = mode === "pick" ? pickCount > 0 : toAdd.length > 0;
+
+  return (
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title="加我的拿手菜"
+      footer={
+        <div className="pb-3">
+          <Btn
+            disabled={!canSubmit || submit.isPending}
+            onClick={() => submit.mutate()}
+            className="h-14 w-full text-lg font-extrabold"
+          >
+            {submit.isPending
+              ? "存着…"
+              : mode === "pick"
+                ? pickCount > 0
+                  ? `把勾的 ${pickCount} 道加入${ownerName}的菜谱`
+                  : "先勾几道你会做的"
+                : toAdd.length > 0
+                  ? `一次加 ${toAdd.length} 道`
+                  : "先报几道菜"}
+          </Btn>
+        </div>
+      }
+    >
+      <div className="space-y-5">
+        <div>
+          <p className="mb-2.5 text-base font-bold">记在谁的菜谱</p>
+          <PillGroup
+            label="记在谁的菜谱"
+            layoutId="batch-owner-pill"
+            options={[...people, ...(owner !== "" && !people.includes(owner) ? [owner] : []), "未署名"]}
+            value={ownerName}
+            onChange={(v) => setOwner(v === "未署名" ? "" : v)}
+          />
+        </div>
+
+        <div role="group" aria-label="加菜方式" className="grid grid-cols-2 gap-2">
+          {(
+            [
+              ["pick", "勾选我会做的"],
+              ["names", "直接写菜名"],
+            ] as const
+          ).map(([m, label]) => (
+            <button
+              key={m}
+              type="button"
+              aria-pressed={mode === m}
+              onClick={() => setMode(m)}
+              className={`flex min-h-12 cursor-pointer items-center justify-center rounded-2xl px-3 text-base font-extrabold ${
+                mode === m ? "bg-tomato text-white" : "bg-soft text-ink"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {mode === "pick" ? (
+          <div className="space-y-3">
+            <p className="text-base font-medium text-dim">
+              常见菜都在这儿，看见你会做的就勾上，一次加入。做法先用菜库的参考做法，你的独家诀窍以后再改。
+            </p>
+            <input
+              type="search"
+              aria-label="搜常见菜"
+              placeholder="搜菜名或食材"
+              value={pickQuery}
+              onChange={(e) => setPickQuery(e.target.value)}
+              className={inputCls}
+            />
+            <PillGroup
+              label="按分类勾"
+              layoutId="pick-cat-pill"
+              options={["全部", ...CATEGORIES]}
+              value={pickCat}
+              onChange={(v) => setPickCat(v as "全部" | Category)}
+            />
+            <ul className="space-y-1.5">
+              {pickList.map((c) => {
+                const mine = ownedNames.has(c.name);
+                const on = checked.has(c.name);
+                return (
+                  <li key={c.name}>
+                    <button
+                      type="button"
+                      disabled={mine}
+                      aria-pressed={mine ? true : on}
+                      aria-label={
+                        mine ? `${c.name}，已在${ownerName}的菜谱` : `${on ? "取消勾选" : "勾选"}${c.name}`
+                      }
+                      onClick={() => togglePick(c.name)}
+                      className={`flex min-h-12 w-full items-center gap-3 rounded-2xl px-3.5 py-2.5 text-left ${
+                        mine
+                          ? "cursor-default bg-soft text-dim"
+                          : on
+                            ? "cursor-pointer bg-[var(--cat-veg-bg)]"
+                            : "cursor-pointer bg-soft"
+                      }`}
+                    >
+                      <span
+                        aria-hidden
+                        className={`flex size-7 shrink-0 items-center justify-center rounded-lg text-base font-extrabold ${
+                          mine || on ? "bg-leaf text-white" : "bg-card text-transparent ring-1 ring-line"
+                        }`}
+                      >
+                        ✓
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-base font-semibold">
+                        {c.name}
+                        <span className="ml-2 text-sm font-medium text-dim">
+                          {c.category} · {minutesLabel(c.minutes)}
+                        </span>
+                      </span>
+                      {mine && <span className="shrink-0 text-sm font-bold text-dim">已在你的菜谱</span>}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            {pickList.length === 0 && (
+              <p className="py-4 text-center text-base font-medium text-dim">
+                菜库里没搜到，换个词，或者切到「直接写菜名」自己写。
+              </p>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-5">
+            <p className="text-base font-medium text-dim">
+              你会做的菜一口气报上来：一行一道，也能用顿号、逗号连着写。只写菜名就算录完，做法、食材、用时、辣度以后慢慢补；名字按你写的存，不改你的叫法。
+            </p>
+            <div>
+              <label htmlFor="batch-names" className="mb-2 block text-base font-bold">
+                菜名
+              </label>
+              <textarea
+                id="batch-names"
+                rows={6}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder={"糖醋里脊\n我妈教的卤牛肉\n卷哥秘制咖喱饭"}
+                className={`${inputCls} resize-none leading-relaxed`}
+              />
+            </div>
+            {preview.length > 0 && (
+              <div>
+                <p className="mb-2 text-base font-bold">
+                  先看看
+                  <span className="ml-2 text-sm font-medium text-dim">
+                    能加 {toAdd.length} 道
+                    {preview.some((i) => i.kind === "have") &&
+                      ` · ${preview.filter((i) => i.kind === "have").length} 道${ownerName}已经有了`}
+                  </span>
+                </p>
+                <ul className="space-y-1.5">
+                  {preview.map((i, idx) => (
+                    <li
+                      key={`${i.raw}-${idx}`}
+                      className="flex items-center justify-between gap-2 rounded-2xl bg-soft px-3.5 py-2.5"
+                    >
+                      <span className="min-w-0 truncate text-base font-semibold">
+                        {i.finalName}
+                        {i.dish && i.dish.name !== i.finalName && (
+                          <span className="ml-1.5 text-sm font-medium text-dim">
+                            （借菜库「{i.dish.name}」的做法）
+                          </span>
+                        )}
+                      </span>
+                      {i.kind === "ready" && (
+                        <span className="shrink-0 rounded-full bg-[var(--cat-veg-bg)] px-2.5 py-1 text-xs font-bold text-[var(--cat-veg-fg)]">
+                          带参考做法
+                        </span>
+                      )}
+                      {i.kind === "plain" && (
+                        <span className="shrink-0 rounded-full bg-card px-2.5 py-1 text-xs font-bold text-dim ring-1 ring-line">
+                          只存名字
+                        </span>
+                      )}
+                      {i.kind === "have" && (
+                        <span className="shrink-0 rounded-full bg-card px-2.5 py-1 text-xs font-bold text-dim ring-1 ring-line">
+                          {ownerName}已经有了
+                        </span>
+                      )}
+                      {i.kind === "dup" && (
+                        <span className="shrink-0 rounded-full bg-card px-2.5 py-1 text-xs font-bold text-dim ring-1 ring-line">
+                          重复，跳过
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+                {overflow && (
+                  <p className="mt-2.5 text-sm font-semibold text-tomato">
+                    一次最多 {BATCH_MAX} 道，这次先加前 {BATCH_MAX} 道，剩下 {addable.length - BATCH_MAX}{" "}
+                    道下次再报，不会丢。
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        <Btn variant="ghost" onClick={onDetailed} className="min-h-11 px-2 py-2 text-base text-tomato">
+          只加一道、想细写主料和步骤 →
+        </Btn>
+      </div>
+    </Sheet>
+  );
+}
+
+
+/* ---------- 菜谱 ---------- */
 
 type DishForm = {
   id: number | null;
@@ -2596,948 +2547,30 @@ type DishForm = {
   minutes: number;
   spice: number;
   owner: string;
-  ownerId: number | null;
-  image: string;
+  stepsSource: string;
 };
-
-function QuickAddSheet({
-  open,
-  onClose,
-  me,
-  members,
-  dishes,
-  onSaved,
-  onWriteDetail,
-}: {
-  open: boolean;
-  onClose: () => void;
-  me: { id: number; name: string };
-  members: Member[];
-  dishes: Dish[];
-  onSaved: (r: { added: string[]; skipped: string[]; failed: string[]; owner: string }) => void;
-  onWriteDetail: () => void;
-}) {
-  const [mode, setMode] = useState<"pick" | "type">("pick");
-  const [ownerKey, setOwnerKey] = useState(`m-${me.id}`);
-  const [ownerOpen, setOwnerOpen] = useState(false);
-  const [text, setText] = useState("");
-  const [hidden, setHidden] = useState<string[]>([]);
-  const [picked, setPicked] = useState<string[]>([]);
-  const [pickQuery, setPickQuery] = useState("");
-  const [pickCat, setPickCat] = useState<"全部" | Category>("全部");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    if (!open) return;
-    setOwnerKey(`m-${me.id}`);
-    setOwnerOpen(false);
-    setError("");
-    setHidden([]);
-    setPicked([]);
-  }, [open, me.id]);
-
-  const ownerChoices = useMemo(
-    () => [
-      ...(members.some((m) => m.id === me.id)
-        ? members.map((m) => ({
-            key: `m-${m.id}`,
-            id: m.id as number | null,
-            name: m.name,
-            label: m.id === me.id ? `我（${m.name}）` : m.name,
-          }))
-        : [
-            { key: `m-${me.id}`, id: me.id as number | null, name: me.name, label: `我（${me.name}）` },
-            ...members.map((m) => ({ key: `m-${m.id}`, id: m.id as number | null, name: m.name, label: m.name })),
-          ]),
-      { key: "unsigned", id: null as number | null, name: "", label: "未署名" },
-    ],
-    [members, me.id, me.name],
-  );
-  const owner = ownerChoices.find((c) => c.key === ownerKey) ?? ownerChoices[0];
-  const ownerId = owner.id;
-  const ownerName = owner.name;
-
-  const ownedKeys = useMemo(() => {
-    const mine = dishes.filter((d) => {
-      if (ownerId == null) return d.ownerId == null && d.owner === "";
-      return d.ownerId === ownerId || (d.ownerId == null && d.owner === ownerName);
-    });
-    return new Set(mine.map((d) => dishKey(d.name)));
-  }, [dishes, ownerId, ownerName]);
-
-  const rows = useMemo(() => {
-    const seen = new Set<string>();
-    const out: (QuickDish & { dup: boolean })[] = [];
-    for (const n of parseQuickAdd(text).slice(0, 30)) {
-      const d = quickDish(n);
-      const key = dishKey(d.name);
-      if (seen.has(key) || hidden.includes(key)) continue;
-      seen.add(key);
-      out.push({ ...d, dup: ownedKeys.has(key) });
-    }
-    return out;
-  }, [text, hidden, ownedKeys]);
-  const overflow = useMemo(() => Math.max(0, parseQuickAdd(text).length - 30), [text]);
-  const fresh = rows.filter((r) => !r.dup);
-
-  const pickList = useMemo(() => {
-    const q = normalizeName(pickQuery);
-    return RECIPE_LIBRARY.filter((c) => {
-      if (pickCat !== "全部" && c.category !== pickCat) return false;
-      if (!q) return true;
-      return (
-        normalizeName(c.name).includes(q) ||
-        normalizeName(c.ingredients).includes(q) ||
-        (c.aliases ?? []).some((a) => normalizeName(a).includes(q))
-      );
-    });
-  }, [pickQuery, pickCat]);
-
-  const pickedFresh = picked.filter((n) => !ownedKeys.has(dishKey(n)));
-  const togglePick = (name: string) => {
-    if (ownedKeys.has(dishKey(name))) return;
-    setError("");
-    if (picked.includes(name)) {
-      setPicked(picked.filter((x) => x !== name));
-      return;
-    }
-    if (picked.length >= 30) {
-      setError("一次最多加 30 道，先存下这批再继续加。");
-      return;
-    }
-    setPicked([...picked, name]);
-  };
-
-  const count = mode === "pick" ? pickedFresh.length : fresh.length;
-
-  const submit = async () => {
-    if (busy || count === 0) return;
-    setBusy(true);
-    setError("");
-    const payload =
-      mode === "pick"
-        ? RECIPE_LIBRARY.filter((c) => pickedFresh.includes(c.name)).map((c) => ({
-            name: c.name,
-            category: c.category,
-            ingredients: "",
-            steps: "",
-            minutes: 0,
-            spice: -1,
-          }))
-        : fresh.map((r) => ({
-            name: r.name,
-            category: r.category,
-            ingredients: r.ingredients,
-            steps: r.steps,
-            minutes: r.minutes,
-            spice: r.spice,
-          }));
-    try {
-      const res = await api.addDishes(
-        owner.id != null
-          ? { dishes: payload, ownerId: owner.id, owner: owner.name }
-          : { dishes: payload, ownerId: null },
-      );
-      setText("");
-      setHidden([]);
-      setPicked([]);
-      onSaved({ ...res, owner: owner.name });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "没加上，再试一次。");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const ownerText = owner.id == null ? "未署名" : owner.label;
-  const label = busy
-    ? "加着…"
-    : count > 0
-      ? owner.id === null
-        ? `加 ${count} 道拿手菜`
-        : owner.id === me.id
-          ? `加 ${count} 道进我的菜谱`
-          : `加 ${count} 道进${owner.name}的菜谱`
-      : mode === "pick"
-        ? "先勾几道会做的"
-        : rows.length > 0
-          ? "这些都在菜谱里了"
-          : text.trim()
-            ? "没有要加的菜"
-            : "先写菜名";
-
-  return (
-    <Sheet
-      open={open}
-      onClose={onClose}
-      title="加拿手菜"
-      panelClassName="h-[88dvh]"
-      footer={
-        <div className="pb-3">
-          <Btn
-            disabled={busy || count === 0}
-            onClick={() => void submit()}
-            className="h-14 w-full text-lg font-extrabold"
-          >
-            {label}
-          </Btn>
-          <button
-            type="button"
-            onClick={onWriteDetail}
-            className="mt-1 flex min-h-11 w-full cursor-pointer items-center justify-center text-sm font-bold text-dim"
-          >
-            要写详细做法、传照片？用详细表单写一道
-          </button>
-        </div>
-      }
-    >
-      <div className="space-y-4">
-        <div>
-          <button
-            type="button"
-            aria-expanded={ownerOpen}
-            onClick={() => setOwnerOpen(!ownerOpen)}
-            className="flex min-h-11 max-w-full cursor-pointer items-center gap-2 rounded-full bg-soft px-4 text-sm font-bold text-ink"
-          >
-            <span className="truncate">加进：{ownerText}</span>
-            <span className="shrink-0 text-tomato">{ownerOpen ? "收起" : "换人"}</span>
-          </button>
-          {ownerOpen && (
-            <div role="group" aria-label="加进谁的菜谱" className="mt-2 flex flex-wrap gap-2">
-              {ownerChoices.map((c) => {
-                const active = c.key === ownerKey;
-                return (
-                  <button
-                    key={c.key}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => {
-                      if (c.key !== ownerKey) {
-                        setOwnerKey(c.key);
-                        setPicked([]);
-                        setError("");
-                      }
-                      setOwnerOpen(false);
-                    }}
-                    className={`flex min-h-11 cursor-pointer items-center rounded-full px-4 text-base font-bold ${
-                      active ? "bg-tomato text-white" : "bg-card text-ink ring-1 ring-line"
-                    }`}
-                  >
-                    {c.label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-        <PillGroup
-          label="加菜方式"
-          layoutId="quick-mode-pill"
-          options={["勾选我会做的", "直接写菜名"]}
-          value={mode === "pick" ? "勾选我会做的" : "直接写菜名"}
-          onChange={(v) => {
-            setMode(v === "勾选我会做的" ? "pick" : "type");
-            setError("");
-          }}
-        />
-        {mode === "pick" && (
-          <div className="space-y-3">
-            <div className="relative">
-              <span aria-hidden className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-lg text-dim">
-                ⌕
-              </span>
-              <input
-                type="search"
-                aria-label="搜常见菜"
-                placeholder="搜菜名，如：红烧、鱼香"
-                value={pickQuery}
-                onChange={(e) => setPickQuery(e.target.value)}
-                className="h-12 w-full rounded-full bg-soft py-3 pl-11 pr-4 text-base text-ink outline-none ring-1 ring-transparent transition placeholder:text-dim focus:bg-card focus:ring-2 focus:ring-tomato"
-              />
-            </div>
-            <PillGroup
-              label="按分类挑"
-              layoutId="pick-cat-pill"
-              options={["全部", ...CATEGORIES]}
-              value={pickCat}
-              onChange={(v) => setPickCat(v as "全部" | Category)}
-              className="no-scrollbar flex-nowrap overflow-x-auto"
-            />
-            <p className="text-sm font-medium leading-relaxed text-dim">
-              看到自己会做的就点上，不用写做法，选多少都算你的拿手菜。
-            </p>
-            {pickList.length === 0 ? (
-              <p className="py-8 text-center text-base font-medium text-dim">
-                没找到这道菜，换「直接写菜名」加上它。
-              </p>
-            ) : (
-              <ul aria-label="常见菜清单" className="grid grid-cols-2 gap-2 pb-2">
-                {pickList.map((c) => {
-                  const owned = ownedKeys.has(dishKey(c.name));
-                  const checked = picked.includes(c.name) && !owned;
-                  return (
-                    <li key={c.name}>
-                      <button
-                        type="button"
-                        disabled={owned}
-                        aria-pressed={checked}
-                        aria-label={owned ? `${c.name}，已有` : checked ? `${c.name}，已选` : `勾选${c.name}`}
-                        onClick={() => togglePick(c.name)}
-                        className={`flex min-h-14 w-full cursor-pointer items-center gap-2 rounded-2xl px-3 py-2 text-left transition-colors disabled:cursor-default ${
-                          owned
-                            ? "bg-soft text-dim opacity-60"
-                            : checked
-                              ? "bg-tomato text-white shadow-[0_8px_18px_-10px_rgba(108,43,217,0.7)]"
-                              : "bg-soft text-ink ring-1 ring-line"
-                        }`}
-                      >
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-base font-extrabold">{c.name}</span>
-                          <span className={`block text-xs font-bold ${checked ? "text-white/85" : "text-dim"}`}>
-                            {owned ? "已有" : c.category}
-                          </span>
-                        </span>
-                        <span
-                          aria-hidden
-                          className={`flex size-7 shrink-0 items-center justify-center rounded-full text-sm font-extrabold ${
-                            checked ? "bg-white text-tomato" : "bg-card text-dim ring-1 ring-line"
-                          }`}
-                        >
-                          {owned ? "有" : checked ? "✓" : "＋"}
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-        )}
-        {mode === "type" && (
-          <div className="space-y-4">
-            <div>
-              <label htmlFor="quick-add" className="mb-2 block text-base font-bold">
-                菜名，一行一道
-              </label>
-              <textarea
-                id="quick-add"
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                rows={4}
-                maxLength={1200}
-                placeholder={"酸菜鱼\n可乐鸡翅\n凉拌木耳"}
-                className={`${inputCls} resize-none text-lg leading-relaxed`}
-              />
-              <p className="mt-2 text-sm font-medium leading-relaxed text-dim">
-                顿号、逗号连着写也行。只存你写的菜名和分类，做法、用时、辣度不用现在填。
-              </p>
-              {overflow > 0 && (
-                <p className="mt-2 text-sm font-semibold text-tomato">
-                  一次最多 30 道，后面还有 {overflow} 道这次先不加。
-                </p>
-              )}
-            </div>
-            {hidden.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setHidden([])}
-                className="flex min-h-11 cursor-pointer items-center rounded-full bg-soft px-4 text-sm font-bold text-ink"
-              >
-                恢复刚才排除的 {hidden.length} 道
-              </button>
-            )}
-            {rows.length > 0 && (
-              <ul aria-label="要加的菜" className="space-y-2">
-                {rows.map((r) => {
-                  const key = dishKey(r.name);
-                  return (
-                    <li key={key} className="flex items-center gap-2 rounded-2xl bg-soft px-4 py-2.5">
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-base font-bold">{r.name}</span>
-                        <span className="block truncate text-sm font-medium text-dim">
-                          {r.dup
-                            ? owner.id === me.id
-                              ? "你的菜谱里已经有了"
-                              : owner.id == null
-                                ? "未署名的菜里已经有了"
-                                : `${owner.name}的菜谱里已经有了`
-                            : r.fromLibrary
-                              ? `${r.category} · 先存拿手菜，参考做法可之后补`
-                              : `${r.category} · 先存名字，之后可补做法`}
-                        </span>
-                      </span>
-                      {!r.dup && (
-                        <button
-                          type="button"
-                          aria-label={`这次不加${r.name}`}
-                          onClick={() => setHidden([...hidden, key])}
-                          className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-lg font-bold text-dim"
-                        >
-                          ×
-                        </button>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-        )}
-        {error && (
-          <p role="alert" className="text-sm font-semibold text-tomato">
-            {error}
-          </p>
-        )}
-      </div>
-    </Sheet>
-  );
-}
-
-function DishPhotoPicker({
-  form,
-  onChange,
-  setNotice,
-}: {
-  form: DishForm;
-  onChange: (image: string) => void;
-  setNotice: (s: string) => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const preview = dishImage(form.image, form.name.trim());
-
-  const pick = async (file: File | undefined) => {
-    if (!file) return;
-    setBusy(true);
-    try {
-      const url = await uploadImage(file);
-      onChange(url);
-      setNotice("图片传好了。");
-    } catch (e) {
-      setNotice(e instanceof Error ? e.message : "图片没传上，再试一次。");
-    } finally {
-      setBusy(false);
-      if (inputRef.current) inputRef.current.value = "";
-    }
-  };
-
-  return (
-    <div className="flex items-center gap-3">
-      <div className="relative size-20 shrink-0 overflow-hidden rounded-2xl bg-soft ring-1 ring-line">
-        {preview ? (
-          <img src={preview} alt="成品图预览" className="size-full object-cover" />
-        ) : (
-          <span className="flex size-full items-center justify-center text-3xl">
-            {dishIcon(form.name, form.category)}
-          </span>
-        )}
-      </div>
-      <div className="min-w-0 flex-1">
-        <p className="text-base font-bold">成品图</p>
-        <p className="mt-0.5 text-sm font-medium text-dim">拍一张自己做的，不传就先用内置图。</p>
-        <div className="mt-2 flex flex-wrap gap-2">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => inputRef.current?.click()}
-            className="flex min-h-11 cursor-pointer items-center rounded-full bg-soft px-4 text-sm font-bold text-ink disabled:opacity-50"
-          >
-            {busy ? "上传中…" : form.image ? "换一张" : "上传图片"}
-          </button>
-          {form.image && (
-            <button
-              type="button"
-              onClick={() => onChange("")}
-              className="flex min-h-11 cursor-pointer items-center rounded-full px-3 text-sm font-bold text-dim"
-            >
-              用回内置图
-            </button>
-          )}
-        </div>
-        <input
-          ref={inputRef}
-          type="file"
-          accept="image/*"
-          className="hidden"
-          onChange={(e) => void pick(e.target.files?.[0])}
-        />
-      </div>
-    </div>
-  );
-}
-
-
-type ChatMsg =
-  | { id: number; role: "user"; text: string; image?: string }
-  | {
-      id: number;
-      role: "assistant";
-      reasoning: string;
-      raw: string;
-      reply: string;
-      dish?: AiRecipe;
-      streaming: boolean;
-    };
-
-const AI_HINTS = ["来一道下饭菜", "半小时能搞定的汤", "清淡点，少油少盐"];
-
-function ReasoningBlock({ text, streaming }: { text: string; streaming: boolean }) {
-  const [open, setOpen] = useState(streaming);
-  const prevStreaming = useRef(streaming);
-  useEffect(() => {
-    if (prevStreaming.current && !streaming) setOpen(false);
-    prevStreaming.current = streaming;
-  }, [streaming]);
-  if (!text) return null;
-  return (
-    <div className="max-w-[92%]">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-label={streaming ? "AI 正在思考" : "查看 AI 的思考过程"}
-        onClick={() => setOpen(!open)}
-        className="flex min-h-11 cursor-pointer items-center gap-1.5 rounded-full bg-soft px-3.5 text-sm font-bold text-dim"
-      >
-        <span>{streaming ? "AI 正在思考…" : `思考过程 · ${text.length} 字`}</span>
-        <span aria-hidden className={`inline-block transition-transform ${open ? "rotate-90" : ""}`}>
-          ›
-        </span>
-      </button>
-      {open && (
-        <p className="mt-2 max-h-56 overflow-y-auto whitespace-pre-wrap rounded-2xl bg-soft/60 px-4 py-3 text-sm leading-relaxed text-dim">
-          {text}
-        </p>
-      )}
-    </div>
-  );
-}
-
-function AiRecipeSheet({
-  open,
-  onClose,
-  myName,
-  me,
-  onPublish,
-  onKeyChanged,
-  published,
-}: {
-  open: boolean;
-  onClose: () => void;
-  myName: string;
-  me: SessionUser;
-  onPublish: (dish: AiRecipe) => Promise<void>;
-  onKeyChanged: () => void;
-  published: string;
-}) {
-  const [msgs, setMsgs] = useState<ChatMsg[]>([]);
-  const [input, setInput] = useState("");
-  const [photo, setPhoto] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [publishingName, setPublishingName] = useState("");
-  const [hasKey, setHasKey] = useState(me.hasAiKey);
-  const [keyDraft, setKeyDraft] = useState("");
-  const [savingKey, setSavingKey] = useState(false);
-  const canChat = me.isSiteOwner || hasKey;
-  const endRef = useRef<HTMLDivElement>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const nextId = useRef(1);
-
-  useEffect(() => {
-    if (!open) return;
-    setHasKey(me.hasAiKey);
-    setError("");
-    const t = setTimeout(() => endRef.current?.scrollIntoView({ block: "nearest" }), 80);
-    return () => clearTimeout(t);
-  }, [open, msgs, busy, me.hasAiKey]);
-
-  const saveOwnKey = async () => {
-    const key = keyDraft.trim();
-    if (key.length < 8 || savingKey) return;
-    setSavingKey(true);
-    setError("");
-    try {
-      await api.setAiKey({ key });
-      setKeyDraft("");
-      setHasKey(true);
-      onKeyChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "没存上，再试一次。");
-    } finally {
-      setSavingKey(false);
-    }
-  };
-
-  const pickPhoto = async (file: File | undefined) => {
-    if (!file) return;
-    setError("");
-    try {
-      setPhoto(await imageForAi(file));
-    } catch {
-      setError("这张图读不出来，换一张试试。");
-    } finally {
-      if (fileRef.current) fileRef.current.value = "";
-    }
-  };
-
-  const patchAssistant = (
-    id: number,
-    fn: (m: Extract<ChatMsg, { role: "assistant" }>) => ChatMsg,
-  ) => {
-    setMsgs((prev) => prev.map((m) => (m.id === id && m.role === "assistant" ? fn(m) : m)));
-  };
-
-  const send = async (raw: string, withPhoto = photo) => {
-    const t = raw.trim();
-    if ((!t && !withPhoto) || busy) return;
-    const userMsg: ChatMsg = {
-      id: nextId.current++,
-      role: "user",
-      text: t || "看看这张图，帮我出个菜谱",
-      image: withPhoto || undefined,
-    };
-    const history = [...msgs, userMsg];
-    const assistantId = nextId.current++;
-    setMsgs([
-      ...history,
-      { id: assistantId, role: "assistant", reasoning: "", raw: "", reply: "", streaming: true },
-    ]);
-    setInput("");
-    setPhoto("");
-    setBusy(true);
-    setError("");
-    try {
-      const apiMessages: AiMessage[] = history.map((m) => {
-        if (m.role === "user") {
-          if (m.image) {
-            return {
-              role: "user" as const,
-              content: [
-                { type: "text" as const, text: m.text },
-                { type: "image_url" as const, image_url: { url: m.image, detail: "low" as const } },
-              ],
-            };
-          }
-          return { role: "user" as const, content: m.text };
-        }
-        return { role: "assistant" as const, content: m.raw };
-      });
-      const res = await aiRecipe(apiMessages, (d) => {
-        patchAssistant(assistantId, (m) => ({
-          ...m,
-          reasoning: d.reasoning ? m.reasoning + d.reasoning : m.reasoning,
-          raw: d.content ? m.raw + d.content : m.raw,
-        }));
-      });
-      patchAssistant(assistantId, (m) => ({
-        ...m,
-        streaming: false,
-        reasoning: res.reasoning || m.reasoning,
-        raw: res.raw || m.raw,
-        reply: res.reply || "菜谱写好了。",
-        dish: res.dish,
-      }));
-    } catch (e) {
-      setMsgs((prev) => prev.filter((m) => m.id !== assistantId));
-      if (e instanceof ApiError && e.code === "need_ai_key") setHasKey(false);
-      setError(e instanceof Error ? e.message : "AI 没回应，再试一次。");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const publish = async (dish: AiRecipe) => {
-    setPublishingName(dish.name);
-    setError("");
-    try {
-      await onPublish(dish);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "没发布上，再试一次。");
-    } finally {
-      setPublishingName("");
-    }
-  };
-
-  return (
-    <Sheet
-      open={open}
-      onClose={onClose}
-      title="AI 菜谱"
-      panelClassName="h-[84dvh]"
-      footer={
-        canChat ? (
-        <div className="pb-3">
-          {photo && (
-            <div className="mb-2 flex items-center gap-2">
-              <div className="relative">
-                <img
-                  src={photo}
-                  alt="待发送的图片"
-                  className="size-16 rounded-2xl object-cover ring-1 ring-line"
-                />
-                <button
-                  type="button"
-                  aria-label="去掉这张图"
-                  onClick={() => setPhoto("")}
-                  className="absolute -right-1.5 -top-1.5 flex size-7 cursor-pointer items-center justify-center rounded-full bg-ink text-sm font-bold text-cream"
-                >
-                  ×
-                </button>
-              </div>
-              <span className="text-sm font-medium text-dim">会连同图片一起发给 AI</span>
-            </div>
-          )}
-          <div className="flex items-end gap-2">
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={(e) => void pickPhoto(e.target.files?.[0])}
-            />
-            <Btn
-              variant="soft"
-              ariaLabel="给 AI 发一张图"
-              disabled={busy}
-              onClick={() => fileRef.current?.click()}
-              className="size-12 shrink-0 text-sm"
-            >
-              ＋图
-            </Btn>
-            <textarea
-              aria-label="跟 AI 说想吃什么"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  void send(input);
-                }
-              }}
-              rows={1}
-              maxLength={300}
-              placeholder="想吃啥？比如：番茄牛腩"
-              className={`${inputCls} max-h-28 min-h-12 flex-1 resize-none overflow-y-auto leading-snug`}
-            />
-            <Btn
-              ariaLabel="发送"
-              disabled={busy || (input.trim() === "" && !photo)}
-              onClick={() => void send(input)}
-              className="size-12 shrink-0 text-lg"
-            >
-              ↑
-            </Btn>
-          </div>
-        </div>
-        ) : undefined
-      }
-    >
-      <div className="space-y-4">
-        {!canChat && (
-          <>
-            <p className="text-base font-medium leading-relaxed text-dim">
-              AI 菜谱用的是站长部署的 DeepSeek 额度，只给站长本人用。想用 AI，填你自己的 DeepSeek API Key
-              （花你自己的额度）；不填就不用 AI，其他功能照常用。
-            </p>
-            <div>
-              <label htmlFor="ai-own-key" className="mb-1.5 block text-base font-bold">
-                我的 DeepSeek API Key
-              </label>
-              <input
-                id="ai-own-key"
-                name="ai-own-key"
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                value={keyDraft}
-                onChange={(e) => setKeyDraft(e.target.value)}
-                placeholder="sk-… 粘贴你自己的 Key"
-                maxLength={200}
-                className={inputCls}
-              />
-            </div>
-            {error && (
-              <p role="alert" className="text-base font-medium text-tomato-deep">
-                {error}
-              </p>
-            )}
-            <Btn
-              disabled={keyDraft.trim().length < 8 || savingKey}
-              onClick={() => void saveOwnKey()}
-              className="min-h-13 w-full py-3 text-base font-extrabold"
-            >
-              {savingKey ? "保存中…" : "保存，开始用 AI"}
-            </Btn>
-            <p className="text-xs font-medium text-dim">
-              Key 加密存在本站数据库里，只用来替你调 AI；到 DeepSeek 开放平台就能创建。
-            </p>
-          </>
-        )}
-        {canChat && msgs.length === 0 && (
-          <div className="space-y-3">
-            <p className="text-base font-medium leading-relaxed text-dim">
-              像聊天一样说要吃什么，也可以发一张冰箱、食材或想复刻的菜的照片。AI 会先想一遍再写菜谱，
-              点「发布到我家菜谱」就进{myName}的菜谱，能直接点单；不满意就接着说「牛肉换成猪肉」「再辣一点」。
-            </p>
-            <div className="flex flex-wrap gap-2">
-              {AI_HINTS.map((h) => (
-                <button
-                  key={h}
-                  type="button"
-                  onClick={() => void send(h)}
-                  className="flex min-h-11 cursor-pointer items-center rounded-full bg-soft px-4 text-sm font-bold text-ink"
-                >
-                  {h}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-        {msgs.map((m) =>
-          m.role === "user" ? (
-            <div key={m.id} className="flex justify-end">
-              <div className="flex max-w-[85%] flex-col items-end gap-1.5">
-                {m.image && (
-                  <img
-                    src={m.image}
-                    alt="发给 AI 的图"
-                    className="max-h-40 rounded-2xl object-cover ring-1 ring-line"
-                  />
-                )}
-                <p className="rounded-[20px] rounded-br-md bg-tomato px-4 py-3 text-base font-medium text-white">
-                  {m.text}
-                </p>
-              </div>
-            </div>
-          ) : (
-            <div key={m.id} className="space-y-2">
-              <ReasoningBlock text={m.reasoning} streaming={m.streaming} />
-              {m.streaming ? (
-                <p className="flex items-center gap-2 text-base font-medium text-dim">
-                  <span
-                    className="size-4 animate-spin rounded-full border-2 border-soft border-t-tomato"
-                    aria-hidden
-                  />
-                  {m.raw ? "想好了，正在写菜谱…" : m.reasoning ? "正在琢磨怎么做…" : "AI 在想…"}
-                </p>
-              ) : (
-                <p className="max-w-[92%] rounded-[20px] rounded-bl-md bg-soft px-4 py-3 text-base font-medium leading-relaxed">
-                  {m.reply}
-                </p>
-              )}
-              {m.dish && (
-                <div className="rounded-[20px] bg-card p-4 ring-1 ring-line">
-                  <div className="flex items-start justify-between gap-2">
-                    <p className="text-xl font-extrabold tracking-tight">{m.dish.name}</p>
-                    <span
-                      className="shrink-0 rounded-full px-2.5 py-1 text-xs font-bold"
-                      style={{
-                        backgroundColor: CAT_STYLE[m.dish.category].bg,
-                        color: CAT_STYLE[m.dish.category].fg,
-                      }}
-                    >
-                      {m.dish.category}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-sm font-medium text-dim">
-                    约{m.dish.minutes}分钟 · {SPICE[m.dish.spice] ?? "不辣"}
-                  </p>
-                  <div className="mt-2">
-                    <RecipeSteps ingredients={m.dish.ingredients} steps={m.dish.steps} />
-                  </div>
-                  <Btn
-                    variant={published === m.dish.name ? "soft" : "leaf"}
-                    disabled={publishingName !== ""}
-                    onClick={() => void publish(m.dish!)}
-                    className="mt-3 min-h-12 w-full py-3 text-base font-extrabold"
-                  >
-                    {published === m.dish.name
-                      ? "已发布到菜谱"
-                      : publishingName === m.dish.name
-                        ? "发布中…"
-                        : "发布到我家菜谱"}
-                  </Btn>
-                </div>
-              )}
-            </div>
-          ),
-        )}
-        {canChat && error && (
-          <p role="alert" className="text-base font-medium text-tomato-deep">
-            {error}
-          </p>
-        )}
-        <div ref={endRef} />
-      </div>
-    </Sheet>
-  );
-}
 
 function RecipesTab({
   data,
-  members,
-  me,
+  people,
+  myName,
   setNotice,
-  onKeyChanged,
 }: {
   data: State;
-  members: Member[];
-  me: SessionUser;
+  people: string[];
+  myName: string;
   setNotice: (s: string) => void;
-  onKeyChanged: () => void;
 }) {
   const queryClient = useQueryClient();
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["state"] });
   const fail = () => setNotice("没存上，再试一次。");
-  const people = members.map((m) => m.name);
-  const myName = me.name;
-  const myId = me.id;
   const [form, setForm] = useState<DishForm | null>(null);
   const [formError, setFormError] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
   const [openId, setOpenId] = useState<number | null>(null);
   const [who, setWho] = useState<string>("全部");
   const [query, setQuery] = useState("");
-  const [aiOpen, setAiOpen] = useState(false);
-  const [aiPublished, setAiPublished] = useState("");
-  const [quickOpen, setQuickOpen] = useState(false);
-
-  const openNewDish = () => {
-    setQuickOpen(false);
-    setFormError("");
-    setForm({
-      id: null,
-      name: "",
-      category: "荤菜",
-      ingredients: "",
-      steps: "",
-      minutes: 0,
-      spice: -1,
-      owner: myName,
-      ownerId: myId,
-      image: "",
-    });
-  };
-  const fillRecipe = (c: CatalogDish) => {
-    if (!form) return;
-    const typed = form.name.trim();
-    const keepName = normalizeName(typed).length >= normalizeName(c.name).length;
-    setForm({
-      ...form,
-      name: keepName ? typed : c.name,
-      category: c.category,
-      ingredients: c.ingredients,
-      steps: c.steps,
-      minutes: c.minutes,
-      spice: c.spice,
-    });
-  };
-  const nameHits = useMemo(() => {
-    const name = form?.name.trim() ?? "";
-    if (!form || form.id != null || form.steps.trim() || !name) return [];
-    return suggestRecipes(name, 4);
-  }, [form?.name, form?.id, form?.steps]);
+  const [batchOpen, setBatchOpen] = useState(false);
 
   const save = useMutation({
     mutationFn: async (f: DishForm) => {
@@ -3549,38 +2582,24 @@ function RecipesTab({
         minutes: f.minutes,
         spice: f.spice,
         owner: f.owner.trim(),
-        ownerId: f.ownerId,
-        image: f.image,
+        stepsSource: f.stepsSource === "catalog" ? ("catalog" as const) : ("" as const),
       };
       return f.id != null ? await api.updateDish({ id: f.id, ...payload }) : await api.addDish(payload);
     },
-    onSuccess: (_r, f) => {
+    onSuccess: () => {
       setForm(null);
-      setNotice(
-        f.id != null
-          ? "改好了。"
-          : f.owner
-            ? `已加入${f.owner === myName ? "你" : f.owner}的拿手菜，家人可以点了。`
-            : "已加入拿手菜，家人可以点了。",
-      );
+      setNotice("菜谱存好了。");
     },
-    onError: (e) => setNotice(e instanceof Error ? e.message : "没存上，再试一次。"),
+    /* 同人同名的报错把服务端原话说出来，别糊成一句没存上 */
+    onError: (e) =>
+      setNotice(e instanceof Error && e.message.includes("已经有") ? e.message : "没存上，再试一次。"),
     onSettled: invalidate,
   });
   const addCatalog = useMutation({
     mutationFn: (c: CatalogDish) =>
-      api.addDish({
-        name: c.name,
-        category: c.category,
-        ingredients: "",
-        steps: "",
-        minutes: 0,
-        spice: -1,
-        ownerId: myId,
-        owner: myName,
-      }),
-    onSuccess: (_r, c) => setNotice(`已加入你的拿手菜：${c.name}，家人可以点了。`),
-    onError: (e) => setNotice(e instanceof Error ? e.message : "没存上，再试一次。"),
+      api.addDish({ ...c, owner: myName, stepsSource: "catalog" }),
+    onSuccess: (_r, c) => setNotice(`${c.name} 已加入${myName}的菜谱。`),
+    onError: fail,
     onSettled: invalidate,
   });
   const fav = useMutation({
@@ -3594,31 +2613,29 @@ function RecipesTab({
     onError: fail,
     onSettled: invalidate,
   });
-  const publishAi = async (dish: AiRecipe) => {
-    await api.addDish({ ...dish, ownerId: myId, owner: myName, image: "" });
-    setAiPublished(dish.name);
-    setNotice(`${dish.name} 已发布到${myName}的菜谱。`);
-    await invalidate();
-  };
 
-  const myKeys = new Set(data.dishes.filter((d) => belongsTo(d, me)).map((d) => dishKey(d.name)));
-  const notYet = CATALOG.filter((c) => !myKeys.has(dishKey(c.name)));
+  const homeNames = new Set(data.dishes.map((d) => d.name));
+  const notYet = CATALOG.filter((c) => !homeNames.has(c.name));
+  /* 推荐列表只摆精选，其余在点菜页分类/搜索里，或用批量报菜名加 */
+  const notYetShown = notYet.filter((c) => isFeatured(c.name));
+  const notYetHidden = notYet.length - notYetShown.length;
+  /* 详细表单里菜名命中目录时，一键带出做法 */
+  const formMatch = form && form.id == null ? findCatalog(form.name) : null;
+  const formFilled =
+    formMatch != null &&
+    form != null &&
+    form.ingredients === formMatch.ingredients &&
+    form.steps === formMatch.steps;
 
+  /* 按人分：名单里的人排前面，没署名的排最后；筛选值「未署名」对应 owner 为空 */
   const ownerRank = (owner: string) => {
     const i = people.indexOf(owner);
     if (i >= 0) return i;
     return owner === "" ? people.length + 1 : people.length;
   };
   const q = query.trim();
-  const matchWho = (d: Dish) => {
-    if (who === "全部") return true;
-    if (who === "未署名") return d.owner === "";
-    const m = members.find((x) => x.name === who);
-    if (m) return belongsTo(d, m);
-    return d.owner === who;
-  };
   const shownDishes = data.dishes
-    .filter(matchWho)
+    .filter((d) => who === "全部" || (who === "未署名" ? d.owner === "" : d.owner === who))
     .filter((d) => q === "" || d.name.includes(q) || d.ingredients.includes(q))
     .slice()
     .sort((a, b) => ownerRank(a.owner) - ownerRank(b.owner));
@@ -3635,34 +2652,15 @@ function RecipesTab({
         <h2 className="text-3xl font-extrabold tracking-tight">
           <SplitText text="我家菜谱" />
         </h2>
-        <div className="flex shrink-0 items-center gap-2">
-          <Btn
-            variant="soft"
-            ariaLabel="AI 帮我写菜谱"
-            onClick={() => setAiOpen(true)}
-            className="px-4 py-2.5 text-sm"
-          >
-            AI 写菜谱
+        <Magnet padding={40} magnetStrength={3}>
+          <Btn onClick={() => setBatchOpen(true)} className="px-5 py-2.5 text-base">
+            ＋ 加我的拿手菜
           </Btn>
-          <Btn
-            onClick={() => setQuickOpen(true)}
-            ariaLabel="快速加菜"
-            className="px-4 py-2.5 text-base"
-          >
-            ＋ 加菜
-          </Btn>
-        </div>
+        </Magnet>
       </div>
 
       <div className="mt-4">
-        <PillGroup
-          label="看谁的菜谱"
-          layoutId="owner-pill"
-          options={filterOptions}
-          value={who}
-          onChange={setWho}
-          className="no-scrollbar flex-nowrap overflow-x-auto"
-        />
+        <PillGroup label="看谁的菜谱" layoutId="owner-pill" options={filterOptions} value={who} onChange={setWho} />
       </div>
 
       <div className="relative mt-3">
@@ -3693,7 +2691,7 @@ function RecipesTab({
         <p className="py-10 text-center text-lg font-medium text-dim">
           还没有自家菜谱。
           <br />
-          点右上「＋ 加菜」，勾选或写下你会做的菜。
+          从下面推荐里加，或者自己写一道。
         </p>
       )}
       {data.dishes.length > 0 && shownDishes.length === 0 && (
@@ -3704,7 +2702,6 @@ function RecipesTab({
 
       <ul className="mt-5 space-y-3">
         {shownDishes.map((d, i) => {
-          const c = CAT_STYLE[d.category];
           const showHead = who === "全部" && (i === 0 || shownDishes[i - 1]?.owner !== d.owner);
           return (
             <Fragment key={d.id}>
@@ -3722,22 +2719,7 @@ function RecipesTab({
               <Reveal delay={Math.min(i % 6, 5) * 0.05}>
                 <div className="rounded-[24px] bg-card p-4 shadow-sm ring-1 ring-line">
                   <div className="flex items-center gap-3">
-                    {dishImage(d.image, d.name) ? (
-                      <img
-                        src={dishImage(d.image, d.name)}
-                        alt={`${d.name}成品图`}
-                        loading="lazy" decoding="async"
-                        className="size-14 shrink-0 rounded-2xl object-cover ring-1 ring-line"
-                      />
-                    ) : (
-                      <span
-                        aria-hidden
-                        className="flex size-14 shrink-0 items-center justify-center rounded-2xl text-3xl"
-                        style={{ backgroundColor: c.bg }}
-                      >
-                        {dishIcon(d.name, d.category)}
-                      </span>
-                    )}
+                    <DishThumb name={d.name} category={d.category} shape="row" />
                     <button
                       type="button"
                       aria-expanded={openId === d.id}
@@ -3747,9 +2729,7 @@ function RecipesTab({
                     >
                       <span className="block truncate text-xl font-extrabold tracking-tight">{d.name}</span>
                       <span className="block truncate text-sm font-medium text-dim">
-                        {d.category}
-                        {d.minutes > 0 ? ` · 约${d.minutes}分钟` : ""}
-                        {d.spice >= 0 ? ` · ${SPICE[d.spice] ?? "不辣"}` : ""}
+                        {d.category} · {minutesLabel(d.minutes)} · {spiceLabel(d.spice)}
                         {d.timesOrdered > 0 ? ` · 点过${d.timesOrdered}次` : ""}
                       </span>
                     </button>
@@ -3769,7 +2749,7 @@ function RecipesTab({
                   </div>
                   <Expand open={openId === d.id}>
                     <div className="pl-[4.25rem] pt-3">
-                      <RecipeSteps ingredients={d.ingredients} steps={d.steps} />
+                      <RecipeSteps ingredients={d.ingredients} steps={d.steps} source={d.stepsSource} />
                       <div className="flex gap-2 pt-3">
                         <Btn
                           variant="soft"
@@ -3784,8 +2764,7 @@ function RecipesTab({
                               minutes: d.minutes,
                               spice: d.spice,
                               owner: d.owner,
-                              ownerId: d.ownerId ?? members.find((m) => m.name === d.owner)?.id ?? null,
-                              image: d.image,
+                              stepsSource: d.stepsSource,
                             });
                           }}
                           className="min-h-11 px-4 py-2 text-base"
@@ -3812,32 +2791,17 @@ function RecipesTab({
         })}
       </ul>
 
-      {notYet.length > 0 && (
+      {notYetShown.length > 0 && (
         <>
-          <SectionHead title="家常推荐" sub="加进你的拿手菜" />
+          <SectionHead title="内置菜库" sub="认领进我家菜谱" />
           <Reveal className="mt-4">
             <div className="rounded-[24px] bg-card px-5 py-2 shadow-sm ring-1 ring-line">
               <ul>
-                {notYet.map((c, idx) => (
+                {notYetShown.map((c, idx) => (
                   <li key={c.name}>
                     {idx > 0 && <div className="border-t border-line" />}
                     <div className="flex items-center gap-3 py-3">
-                      {dishImage(undefined, c.name) ? (
-                        <img
-                          src={dishImage(undefined, c.name)}
-                          alt={`${c.name}成品图`}
-                          loading="lazy" decoding="async"
-                          className="size-11 shrink-0 rounded-xl object-cover ring-1 ring-line"
-                        />
-                      ) : (
-                        <span
-                          aria-hidden
-                          className="flex size-11 shrink-0 items-center justify-center rounded-xl text-xl"
-                          style={{ backgroundColor: CAT_STYLE[c.category].bg }}
-                        >
-                          {dishIcon(c.name, c.category)}
-                        </span>
-                      )}
+                      <DishThumb name={c.name} category={c.category} shape="mini" />
                       <span className="min-w-0 flex-1 truncate text-lg font-bold">
                         {c.name}
                         <span className="ml-2 text-sm font-medium text-dim">
@@ -3846,7 +2810,7 @@ function RecipesTab({
                       </span>
                       <Btn
                         variant="outline"
-                        ariaLabel={`把${c.name}加入我的拿手菜`}
+                        ariaLabel={`把${c.name}加入我家菜谱`}
                         disabled={addCatalog.isPending}
                         onClick={() => addCatalog.mutate(c)}
                         className="min-h-11 shrink-0 px-4 py-2 text-sm"
@@ -3859,8 +2823,37 @@ function RecipesTab({
               </ul>
             </div>
           </Reveal>
+          {notYetHidden > 0 && (
+            <p className="mt-3 text-center text-sm font-medium text-dim">
+              还有 {notYetHidden} 道在点菜页的内置菜库里；点「＋ 加我的拿手菜」可以勾选认领，一次加好多道。
+            </p>
+          )}
         </>
       )}
+
+      <BatchAddSheet
+        open={batchOpen}
+        onClose={() => setBatchOpen(false)}
+        people={people}
+        myName={myName}
+        dishes={data.dishes}
+        setNotice={setNotice}
+        onDetailed={() => {
+          setBatchOpen(false);
+          setFormError("");
+          setForm({
+            id: null,
+            name: "",
+            category: "荤菜",
+            ingredients: "",
+            steps: "",
+            minutes: 20,
+            spice: 0,
+            owner: myName,
+            stepsSource: "",
+          });
+        }}
+      />
 
       <Sheet
         open={form != null}
@@ -3888,44 +2881,43 @@ function RecipesTab({
       >
         {form && (
           <div className="space-y-6">
-            <DishPhotoPicker form={form} onChange={(image) => setForm({ ...form, image })} setNotice={setNotice} />
             <div>
               <label htmlFor="dish-name" className="mb-2 block text-base font-bold">
                 菜名
               </label>
               <input
                 id="dish-name"
-                name="dish-name"
-                maxLength={30}
+                {...FIELDS.addDish.name}
                 placeholder="如：佳哥最爱的糖醋里脊"
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
                 className={`${inputCls} text-lg ${formError ? "ring-2 ring-tomato" : ""}`}
               />
               {formError && <p className="mt-1.5 text-sm font-semibold text-tomato">{formError}</p>}
-              {nameHits.length > 0 && (
-                <div
-                  role="group"
-                  aria-label="采用参考做法"
-                  aria-live="polite"
-                  className="mt-2 flex flex-wrap items-center gap-1.5"
+              {formMatch && !formFilled && (
+                <Btn
+                  variant="soft"
+                  onClick={() =>
+                    setForm({
+                      ...form,
+                      name: formMatch.name,
+                      category: formMatch.category,
+                      ingredients: formMatch.ingredients,
+                      steps: formMatch.steps,
+                      minutes: formMatch.minutes,
+                      spice: formMatch.spice,
+                      stepsSource: "catalog",
+                    })
+                  }
+                  className="mt-2.5 min-h-11 px-4 py-2 text-sm"
                 >
-                  <span className="text-sm font-medium text-dim">参考做法：</span>
-                  {nameHits.map((c) => (
-                    <button
-                      key={c.name}
-                      type="button"
-                      aria-label={`采用${c.name}的参考做法`}
-                      onClick={() => fillRecipe(c)}
-                      className="flex min-h-11 cursor-pointer items-center rounded-full bg-soft px-3.5 text-sm font-bold text-ink"
-                    >
-                      {c.name}
-                    </button>
-                  ))}
-                  <span className="w-full text-xs font-medium text-dim">
-                    来自内置家常菜，填进去后按自家口味改。
-                  </span>
-                </div>
+                  带出参考做法：{formMatch.name}（主料、步骤、用时都填好）
+                </Btn>
+              )}
+              {formMatch && formFilled && (
+                <p className="mt-2 text-sm font-medium text-dim">
+                  这是内置菜库的参考做法，存下后会标明出处；改成你自家的就不再标了。
+                </p>
               )}
             </div>
             <div>
@@ -3939,14 +2931,7 @@ function RecipesTab({
                   "未署名",
                 ]}
                 value={form.owner === "" ? "未署名" : form.owner}
-                onChange={(v) => {
-                  if (v === "未署名") {
-                    setForm({ ...form, owner: "", ownerId: null });
-                    return;
-                  }
-                  const m = members.find((x) => x.name === v);
-                  setForm({ ...form, owner: v, ownerId: m ? m.id : null });
-                }}
+                onChange={(v) => setForm({ ...form, owner: v === "未署名" ? "" : v })}
               />
             </div>
             <div>
@@ -3965,8 +2950,7 @@ function RecipesTab({
               </label>
               <input
                 id="dish-ingredients"
-                name="dish-ingredients"
-                maxLength={500}
+                {...FIELDS.addDish.ingredients}
                 placeholder="如：里脊肉、番茄酱、淀粉"
                 value={form.ingredients}
                 onChange={(e) => setForm({ ...form, ingredients: e.target.value })}
@@ -3979,34 +2963,35 @@ function RecipesTab({
               </label>
               <textarea
                 id="dish-steps"
-                name="dish-steps"
-                maxLength={1500}
+                {...FIELDS.addDish.steps}
                 rows={4}
                 placeholder={"肉切条腌10分钟。\n裹淀粉炸到金黄。\n番茄酱加糖熬汁，裹匀。"}
                 value={form.steps}
-                onChange={(e) => setForm({ ...form, steps: e.target.value })}
+                onChange={(e) => setForm({ ...form, steps: e.target.value, stepsSource: "" })}
                 className={`${inputCls} resize-none leading-relaxed`}
               />
+              {form.stepsSource === "catalog" && form.steps !== "" && (
+                <p className="mt-1.5 text-sm font-medium text-dim">
+                  现在是内置菜库的参考做法；你一改，就按你自家的算。
+                </p>
+              )}
             </div>
             <div className="flex flex-wrap items-end gap-6">
               <div>
                 <label htmlFor="dish-minutes" className="mb-2 block text-base font-bold">
-                  大概几分钟（选填）
+                  大概几分钟
                 </label>
                 <input
                   id="dish-minutes"
-                  name="dish-minutes"
-                  min={1}
-                  max={600}
+                  {...FIELDS.addDish.minutes}
                   type="number"
-                  placeholder="未填"
-                  value={form.minutes > 0 ? form.minutes : ""}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    setForm({ ...form, minutes: v === "" ? 0 : Math.min(600, Math.max(1, Number(v) || 1)) });
-                  }}
+                  value={form.minutes}
+                  onChange={(e) => setForm({ ...form, minutes: Math.max(0, Number(e.target.value) || 0) })}
                   className={`${inputCls} w-24`}
                 />
+                {form.minutes === 0 && (
+                  <p className="mt-1.5 text-sm font-medium text-dim">用时还没填，后补也行，不用编一个数。</p>
+                )}
                 <div role="group" aria-label="常用用时" className="mt-2 flex flex-wrap gap-1.5">
                   {[10, 15, 20, 30, 45, 60].map((m) => (
                     <button
@@ -4025,12 +3010,12 @@ function RecipesTab({
                 </div>
               </div>
               <div>
-                <p className="mb-2.5 text-base font-bold">辣度（选填）</p>
+                <p className="mb-2.5 text-base font-bold">辣度</p>
                 <PillGroup
                   label="辣度"
                   layoutId="dish-spice-pill"
                   options={["未填", ...SPICE]}
-                  value={form.spice >= 0 ? (SPICE[form.spice] ?? "未填") : "未填"}
+                  value={form.spice === -1 ? "未填" : (SPICE[form.spice] ?? "不辣")}
                   onChange={(v) => setForm({ ...form, spice: v === "未填" ? -1 : SPICE.indexOf(v) })}
                 />
               </div>
@@ -4038,49 +3023,22 @@ function RecipesTab({
           </div>
         )}
       </Sheet>
-
-      <QuickAddSheet
-        open={quickOpen}
-        onClose={() => setQuickOpen(false)}
-        me={{ id: myId, name: myName }}
-        members={members}
-        dishes={data.dishes}
-        onWriteDetail={openNewDish}
-        onSaved={(r) => {
-          setQuickOpen(false);
-          const who = r.owner ? `${r.owner === myName ? "你" : r.owner}的` : "";
-          const parts = [
-            r.added.length > 0 ? `已加入${who}拿手菜 ${r.added.length} 道，家人可以点了` : "没加新的",
-          ];
-          if (r.skipped.length > 0) parts.push(`${r.skipped.length} 道本来就有`);
-          if (r.failed.length > 0) parts.push(`${r.failed.length} 道没加上`);
-          setNotice(`${parts.join("，")}。`);
-          void invalidate();
-        }}
-      />
-
-      <AiRecipeSheet
-        open={aiOpen}
-        onClose={() => setAiOpen(false)}
-        myName={myName}
-        me={me}
-        onPublish={publishAi}
-        onKeyChanged={onKeyChanged}
-        published={aiPublished}
-      />
     </div>
   );
 }
 
+/* ---------- 记录 ---------- */
 
 function HistoryTab({
   data,
   reorder,
   setNotice,
+  myName,
 }: {
   data: State;
   reorder: (o: Order) => void;
   setNotice: (s: string) => void;
+  myName: string;
 }) {
   const queryClient = useQueryClient();
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["state"] });
@@ -4096,30 +3054,37 @@ function HistoryTab({
     onError: fail,
     onSettled: invalidate,
   });
-  const collect = useMutation({
-    mutationFn: (o: Order) => {
-      const names = [...new Set(o.items.filter((i) => i.dishId == null).map((i) => i.dishName))];
-      return api.addDishes({
-        dishes: names.map((n) => {
-          const d = quickDish(n);
-          return {
-            name: d.name,
-            category: d.category,
-            ingredients: d.ingredients,
-            steps: d.steps,
-            minutes: d.minutes,
-            spice: d.spice,
-          };
-        }),
-        ownerId: data.user.id,
-      });
+  /* 当初随手点的自创菜，吃过觉得好，一键收进自己的菜谱，下次直接点。
+     订单里带了做法快照的（点菜库点的）优先用快照，不再去别处找 */
+  const adopt = useMutation({
+    mutationFn: (item: Order["items"][number]) => {
+      const payload =
+        item.steps !== ""
+          ? {
+              name: item.dishName,
+              category: guessCategory(item.dishName),
+              ingredients: item.ingredients,
+              steps: item.steps,
+              minutes: item.minutes ?? 0,
+              spice: -1,
+              owner: myName,
+              stepsSource: "catalog" as const,
+            }
+          : dishPayloadFor(item.dishName, myName);
+      return api.batchAddDishes({ dishes: [payload] });
     },
-    onSuccess: (r) =>
-      setNotice(r.added.length > 0 ? `收了 ${r.added.length} 道进你的菜谱。` : "这些菜菜谱里已经有了。"),
+    onSuccess: (r, item) =>
+      setNotice(
+        r.added.length > 0
+          ? `「${item.dishName}」收进${myName}的菜谱了。`
+          : `「${item.dishName}」已经在${myName}的菜谱里了。`,
+      ),
     onError: fail,
     onSettled: invalidate,
   });
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
+  /* 收进菜谱看的是「我名下有没有」：别人有同名菜，不挡着我收我的一份 */
+  const myDishNames = new Set(data.dishes.filter((d) => d.owner === myName).map((d) => d.name));
 
   const past = data.orders.filter((o) => o.status === "开饭了" || o.status === "已取消");
   const eaten = data.orders.filter((o) => o.status === "开饭了");
@@ -4189,18 +3154,27 @@ function HistoryTab({
               <p className="mt-3 text-lg font-semibold leading-relaxed">
                 {o.items.map((i) => `${i.dishName}${i.qty > 1 ? `×${i.qty}` : ""}`).join("、")}
               </p>
-              {o.items.some((i) => dishImage(i.image, i.dishName)) && (
+              {o.items.some((i) => dishImageFor(i.dishName) || dishEmojiFor(i.dishName)) && (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {o.items.map((i) => (
+                    <DishThumb key={i.id} name={i.dishName} shape="tile" />
+                  ))}
+                </div>
+              )}
+              {o.items.some((i) => i.dishId == null && !myDishNames.has(i.dishName)) && (
                 <div className="mt-3 flex flex-wrap gap-2">
                   {o.items
-                    .filter((i) => dishImage(i.image, i.dishName))
+                    .filter((i) => i.dishId == null && !myDishNames.has(i.dishName))
                     .map((i) => (
-                      <img
+                      <Btn
                         key={i.id}
-                        src={dishImage(i.image, i.dishName)}
-                        alt={`${i.dishName}成品图`}
-                        loading="lazy" decoding="async"
-                        className="size-14 rounded-xl object-cover ring-1 ring-line"
-                      />
+                        variant="outline"
+                        disabled={adopt.isPending}
+                        onClick={() => adopt.mutate(i)}
+                        className="min-h-11 px-4 py-2 text-sm"
+                      >
+                        ＋ 把{i.dishName}收进菜谱
+                      </Btn>
                     ))}
                 </div>
               )}
@@ -4225,20 +3199,10 @@ function HistoryTab({
                   ))}
                 </div>
               )}
-              <div className="mt-4 flex flex-wrap gap-2">
+              <div className="mt-4 flex gap-2">
                 <Btn onClick={() => reorder(o)} className="px-5 py-2.5 text-base">
                   再来一单
                 </Btn>
-                {o.status === "开饭了" && o.items.some((i) => i.dishId == null) && (
-                  <Btn
-                    variant="outline"
-                    disabled={collect.isPending}
-                    onClick={() => collect.mutate(o)}
-                    className="px-5 py-2.5 text-base"
-                  >
-                    收进菜谱
-                  </Btn>
-                )}
                 {confirmDelete === o.id ? (
                   <Btn variant="danger-soft" onClick={() => del.mutate(o.id)} className="px-5 py-2.5 text-base">
                     真删？
