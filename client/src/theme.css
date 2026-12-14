@@ -113,18 +113,39 @@
   }
 }
 
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overscroll-behavior: none;
+}
+
 body {
   font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
   background: var(--cream);
   color: var(--ink);
   -webkit-tap-highlight-color: transparent;
   -webkit-text-size-adjust: 100%;
+  overflow: hidden;
 }
 
 /* 真正滚动的是外壳根容器：原生滚动 + 惯性，橡皮筋只在它自己身上收尾，不拦正常滚动 */
 [data-generated-space-root] {
+  height: 100dvh;
+  overflow-x: hidden;
+  overflow-y: auto;
   overscroll-behavior-y: none;
   -webkit-overflow-scrolling: touch;
+  padding-top: env(safe-area-inset-top);
+}
+
+/* 横滑胶囊行：藏掉滚动条，只留内容 */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 /* 只给移动端：宽屏（电脑）上也只显示居中的竖屏手机列，列外是衬底色，不铺满、不变宽排版 */

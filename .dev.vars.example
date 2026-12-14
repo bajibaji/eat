@@ -1,0 +1,16 @@
+# 本地开发（wrangler dev --local）用的密钥，复制成 .dev.vars 后填上真实值。
+# .dev.vars 不进 Git；Cloudflare 上的正式密钥不会自动带到本地，需要在这里另配一份。
+# 都留空也能跑，只是对应功能会提示"还没配好"。
+
+# 许愿自动生成 PR：fine-grained token，只选 eat 仓库，Contents + Pull requests 读写
+GITHUB_TOKEN=
+
+# AI 写菜谱：DeepSeek（或中转站）的 API Key
+DEEPSEEK_APIKEY=
+
+# 可选：AI 接口地址和模型（默认 https://www.cctq.ai/v1 和 deepseek-v4.1-flash）
+# AI_BASE_URL=https://www.cctq.ai/v1
+# AI_MODEL=deepseek-v4.1-flash
+
+# 可选：本地家庭口令（不填则本地不锁站）
+# FAMILY_PIN=

@@ -1,37 +1,120 @@
 # 家庭点餐
 
-家里两个人共用的点餐小站：菜谱按人分、各自添加，人人都能点菜、做菜、打勾、看记录。
+家里人一起用的点餐小站：菜谱按人分、各加各的，谁都能点菜、做菜、打勾、看记录。
+部署在 Cloudflare Worker（项目名 `eat`），三台手机打开同一个地址，看到的是同一份数据。
 
-## 部署（Cloudflare）
+## 结构
 
-本仓库已连到 Cloudflare 的 Worker 项目 `eat`，部署命令 `npx wrangler deploy`，推到 main 就会自动部署。Cloudflare 的构建步骤会跑 `npm run build`：成品已构建好放在 `public/` 里，`package.json` 的 build 脚本只校验成品文件在不在，不从源码重新构建（缺了这个脚本，2026-12-14 的一次构建报 `Missing script: "build"` 失败）。
+- `client/` — 前端源码（React 19 + Vite + Tailwind v4 + Motion + GSAP + three）。
+  `client/public/dishes/` 是 26 张内置菜品图，构建时原样复制到 `public/`。
+- `public/` — `bun run build` 产出的成品（静态文件），Worker 的 assets 目录。
+- `worker.js` — 部署入口：
+  - `/actions` — 数据接口，读写 D1（绑定 `DB`），菜谱、点单、买菜勾选都在这里；
+  - `/api/upload`、`/api/img/<key>` — 用户上传的菜品图，存 KV（绑定 `IMAGES`）；
+  - `/api/ai-recipe` — 调 DeepSeek 生成/修改菜谱；
+  - `/api/feedback` — 许愿，用 `GITHUB_TOKEN` 自动在 `bajibaji/eat` 开 PR。
+- `migrations/0001_init.sql` — D1 建表脚本。
+- `server/`、`drizzle/` — 旧空间版的存档源码，Cloudflare 部署用不到，保留备查。
 
-- `public/` — 构建好的成品站（静态文件）。26 张菜品图以 data URI 内联在 JS 里，所以仓库里没有单独的图片文件。
-- `worker.js` — 部署入口：普通访问发 `public/` 的静态文件；`/actions` 数据请求转发回数据后端；`/api/feedback` 用 Cloudflare 密钥 `GITHUB_TOKEN` 自动在本仓库生成许愿 PR（见下面「许愿」一节）。
-- `wrangler.jsonc` — Worker 配置（name=eat，assets 指向 `./public`）。
-- `client/`、`server/`、`drizzle/` — 应用源码（Muse 空间版的同一份代码；菜品原图在空间里，仓库源码不带二进制图）。
+## 本地开发
 
-## 依赖说明（为什么 Cloudflare 能装通）
+```bash
+bun install
+bun run build            # 产出 public/
+npx wrangler dev --port 8787   # 本地 Worker + 本地 D1/KV
+```
 
-`package.json` 里所有依赖都是 npm 官方源的正式版本号，`bun install` 可以直接装通。注意两点：
+前端热更新另开一个终端：
 
-- 空间内部构建用的清单带本机 `file:` 路径（Muse 运行时专用），**不能**原样放进本仓库——2026-12-14 的一次 Cloudflare 构建就是这样失败的（`@hatch/space-sdk`、`three`、`gsap` 等报 ENOENT）。本仓库的清单已换成对应的官方版本号：three 0.180.0、gsap 3.13.0、motion 15.0.2、lenis 1.3.30、@heroui/react 与 @heroui/styles 3.2.9、@types/three 0.180.0 等，并删掉了整段只对本机路径生效的 `overrides`。
-- `@hatch/space-sdk` 是 Muse 内部包、没有发布到 npm，所以清单里不列它。Cloudflare 只部署 `public/` 成品、不从源码构建，用不到它；源码里的 import 保留原样，仅供在 Muse 空间里构建时使用。
+```bash
+bun run dev              # http://localhost:5173，/actions 和 /api 代理到 8787
+```
 
-## 共用数据
+本地 D1 第一次要先建表：
 
-菜谱和点单数据保存在 Muse 空间的数据库里，没有搬家：两台手机在空间里打开，看到的是同一份。
-Cloudflare 版要共用同一份数据，需要在 `worker.js` 顶部把 `BACKEND` 填成空间的公开访问地址，`/actions` 就会转发回去；没填之前 Cloudflare 版的数据接口返回 503，页面功能以空间版为准。
+```bash
+npx wrangler d1 execute eat-db --local --file=migrations/0001_init.sql
+```
 
-## 许愿（自动生成 PR）
+本地密钥：Cloudflare 上的密钥（`GITHUB_TOKEN`、`DEEPSEEK_APIKEY` 等）**不会**自动带到本地，
+`wrangler dev --local` 只读项目根目录的 `.dev.vars`（已 gitignore，模板见 `.dev.vars.example`）。
+没配时，本地许愿/AI 会返回 503 并提示去哪儿配；线上站点不受影响。
 
-应用里点「许愿」，填好愿望点「提交愿望」，页面把内容 POST 到本站的 `/api/feedback`；`worker.js` 收到后用 GitHub 令牌调 GitHub API，在本仓库自动建一个 `feedback/…` 分支、把愿望写成 `feedback/` 下的一个 Markdown 文件、再开一个标题为「愿望：…」的 PR，成为一条具体工作事项。提交的人不用跳 GitHub 页面、不用再登录，提交完当场拿到 PR 链接。PR 以令牌所属账号（bajibaji）的名义创建。
+## 部署
 
-### 需要在 Cloudflare 设置的密钥（只做一次）
+首次（已经做过一次，换账号时参考）：
 
-令牌不写进任何代码，只存 Cloudflare 的加密密钥里：
+```bash
+npx wrangler d1 create eat-db
+npx wrangler kv namespace create IMAGES
+# 把返回的 database_id / namespace id 填进 wrangler.jsonc
+npx wrangler d1 execute eat-db --remote --file=migrations/0001_init.sql
+```
 
-1. 在 GitHub 生成令牌：GitHub 头像 → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token。Resource owner 选 `bajibaji`，Repository access 只选 `eat`，权限给两项：Contents（Read and write）、Pull requests（Read and write）。生成后复制令牌（只显示一次）。
-2. 在 Cloudflare 控制台打开 Worker 项目 `eat` → Settings（设置）→ Variables and Secrets（变量和机密）→ Add（添加）：类型选 Secret（机密），名称填 `GITHUB_TOKEN`，值粘贴上一步的令牌，保存并部署。
+日常：
 
-没配这个密钥时，`/api/feedback` 返回 503，应用里会提示「许愿接口还没配好」，不会假装提交成功。
+```bash
+bun run build
+npx wrangler deploy
+```
+
+推到 `main` 后 Cloudflare 也会自动部署；构建命令是 `bun run build`（会重新生成 `public/`）。
+
+## 密钥（Cloudflare → Worker `eat` → 设置 → 变量和机密）
+
+| 名称 | 用途 | 没配时 |
+| --- | --- | --- |
+| `FAMILY_PIN` | 家庭口令：第一次打开输入，之后这台设备 30 天免输 | 不锁站（任何人都能进） |
+| `GITHUB_TOKEN` | 许愿自动建分支、开 PR | `/api/feedback` 返回 503，应用里如实提示 |
+| `DEEPSEEK_APIKEY`（或 `DEEPSEEK_API_KEY`） | AI 写菜谱 | `/api/ai-recipe` 返回 503，AI 面板提示还没配好 |
+
+可选：`AUTH_SECRET` 用于给登录 cookie 签名（不配就用 `FAMILY_PIN` 派生）；
+`AI_BASE_URL` 默认 `https://www.cctq.ai/v1`（OpenAI 兼容的 DeepSeek 代理，`cn.cctq.ai` 同样可用），
+`AI_MODEL` 默认 `deepseek-v4.1-flash`（中转站上的 flash 模型，即官方的 `deepseek-flash`；只用 flash）。
+
+## 访问控制
+
+这站是家里内部用的。配了 `FAMILY_PIN` 之后：
+
+- 没登录打开首页，只看到登录页；`/index.html` 也一样；
+- `/actions`、`/api/upload`、`/api/img/*`、`/api/ai-recipe`、`/api/feedback` 全部返回 401，
+  外人改不了数据、用不了 AI 额度、也开不了许愿 PR；
+- 登录成功后发一个 30 天有效的 HttpOnly cookie（HMAC 签名），换口令后旧 cookie 全部失效；
+- JS/CSS/菜品图这些静态文件仍可公开读取，但里面没有家里的数据。
+
+`GITHUB_TOKEN` 是 fine-grained token：Resource owner `bajibaji`，只选 `eat` 仓库，
+权限给 Contents（Read and write）和 Pull requests（Read and write）。
+
+## 许愿
+
+应用里点「许愿」，填愿望和细说，点「提交愿望」→ 页面 POST 到本站 `/api/feedback` →
+Worker 用 `GITHUB_TOKEN` 在本仓库建一个 `feedback/…` 分支、写一个 Markdown 文件、
+开一条标题为「愿望：…」的 PR。提交的人不用跳 GitHub、不用登录，提交完当场拿到 PR 链接。
+
+## AI 菜谱
+
+菜谱页「AI 写菜谱」打开聊天面板：说想吃什么（人数、口味、时间、忌口都行），也可以点「＋图」
+发一张冰箱、食材或成品菜的照片。Worker 转发到 DeepSeek 官方的 Chat Completions 格式：
+
+- 模型只用 flash（`deepseek-v4.1-flash`），显式开思考模式：`thinking: {type: "enabled"}` +
+  `reasoning_effort: "high"`（思考模式下 `temperature` 不生效，不传）；
+- `response_format: {type: "json_object"}`，system 提示里给出 JSON 结构和样例，输出 `{reply, dish}`；
+- `stream: true` + `stream_options: {include_usage: true}`：上游 SSE 原样透传给前端，
+  前端累积 `delta.reasoning_content`（实时显示思考过程）和 `delta.content`（最终 JSON）；
+- 多轮对话：assistant 原样回传上一轮的 JSON 内容；未带 tools 时 `reasoning_content` 不回传（官方约定）；
+  历史里最多保留最近 2 张图，更早的图用文字占位；
+- 图像理解：user 消息用 content 数组 `[text, image_url(data URL, detail: "low")]`，前端把图压到 768px webp；
+- 上下文缓存：system 提示固定、消息前缀保持一致，自动命中（第二轮起 prompt 缓存命中）；
+- 官方 `latest_reminder` 元信息标记当前中转站会当乱码处理，默认不发，直连官方时可设 `AI_REMINDER=1` 打开；
+- 中转站不认某个扩展字段（400/422）时 Worker 自动降级重试（去 reminder → 关思考），鉴权/限流/服务端错误直接报。
+
+## 自定义图片
+
+加菜/改菜谱时可以上传自己拍的成品图：前端把图压到最长边 1280、转 webp，
+POST 到 `/api/upload` 存 KV，菜谱记录里只存 `/api/img/<key>`；
+界面优先显示自定义图，没有就回落到内置图，再没有就是分类色块大字。
+
+## 数据
+
+菜谱和点单都在 D1。旧的 Muse 空间数据不会自动迁移过来；要保留可以在空间里导出后
+按 `migrations/0001_init.sql` 的表结构导入，或在新站里重新添加。

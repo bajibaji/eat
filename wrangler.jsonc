@@ -3,10 +3,32 @@
   "name": "eat",
   "main": "worker.js",
   "compatibility_date": "2025-01-01",
+  // 自定义域名：大陆访问比 workers.dev 稳；写进配置保证每次部署都保留。
+  // workers.dev 也留着（旧链接还能用），预览地址不需要
+  "workers_dev": true,
+  "preview_urls": false,
+  "routes": [{ "pattern": "eat.bajibaji.party", "custom_domain": true }],
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    // 接口路径永远先进 Worker，不让静态资源路由把 /api/feedback、/actions 吞掉回 404
-    "run_worker_first": ["/api/*", "/actions", "/actions/*"]
-  }
+    // 单页应用：任何没匹配到静态文件的路径都回到 index.html
+    "not_found_handling": "single-page-application",
+    // 所有请求先过 Worker：未登录时首页要换成登录页，接口要被挡住
+    "run_worker_first": true
+  },
+  // 菜谱和点单存在 D1（三台手机共用同一份）
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "eat-db",
+      "database_id": "728f0274-8a71-475b-b545-21fd9b769b21"
+    }
+  ],
+  // 用户自己上传的菜品图存在 KV，按 key 直接返回
+  "kv_namespaces": [
+    {
+      "binding": "IMAGES",
+      "id": "ebae945777334f7ea109f435ee291ae3"
+    }
+  ]
 }
