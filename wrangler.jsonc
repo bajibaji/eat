@@ -5,6 +5,8 @@
   "compatibility_date": "2025-01-01",
   "assets": {
     "directory": "./public",
-    "binding": "ASSETS"
+    "binding": "ASSETS",
+    // 接口路径永远先进 Worker，不让静态资源路由把 /api/feedback、/actions 吞掉回 404
+    "run_worker_first": ["/api/*", "/actions", "/actions/*"]
   }
 }

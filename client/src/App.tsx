@@ -3,9 +3,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import {
+  AnimatePresence,
   motion,
+  useMotionValue,
   useReducedMotion,
-  useScroll,
   useTransform,
 } from "motion/react";
 import gsap from "gsap";
@@ -204,6 +205,23 @@ function Sheet({
   children: ReactNode;
   footer?: ReactNode;
 }) {
+  /* 抽屉开着时锁住背景滚动（真正滚的是外壳根容器），免得手指在抽屉上滑、后面页面跟着跑；
+     桌面端按 Esc 也能关。关掉/卸载时恢复。 */
+  useEffect(() => {
+    if (!open) return;
+    const root = document.querySelector<HTMLElement>("[data-generated-space-root]");
+    const prevOverflow = root?.style.overflow ?? "";
+    if (root) root.style.overflow = "hidden";
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      if (root) root.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open, onClose]);
+
   if (!open) return null;
   return (
         <div className="fixed inset-0 z-40">
@@ -378,6 +396,12 @@ export function App() {
 
   const [tab, setTab] = useState<Tab>("点菜");
   const [notice, setNotice] = useState("");
+  /* 提示条 4 秒后自己消失，不用每次手动点 ×；新提示进来重新计时 */
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(""), 4000);
+    return () => clearTimeout(t);
+  }, [notice]);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [mealDate, setMealDate] = useState(() => dateStr(new Date()));
@@ -417,11 +441,16 @@ export function App() {
         })),
       }),
     onSuccess: () => {
+      /* 先用当前选择拼提示，再把日期/餐次复位到今天/当前餐次，
+         不然下一单打开点菜单还停在上次选的日子，容易点错天 */
+      const placedLabel = `${dateLabel(mealDate)}${meal}`;
       setCart([]);
       setOrderNote("");
       setSheetOpen(false);
+      setMealDate(dateStr(new Date()));
+      setMeal(defaultMeal());
       setTab("待做");
-      setNotice(`点好了，${dateLabel(mealDate)}${meal}，谁有空谁做。`);
+      setNotice(`点好了，${placedLabel}，谁有空谁做。`);
     },
     onError: fail,
     onSettled: invalidate,
@@ -612,10 +641,13 @@ export function App() {
       </header>
 
       <main className="mx-auto max-w-[430px] px-4 pb-48">
+        <AnimatePresence>
         {notice && (
             <motion.div
+              key="notice"
               initial={{ y: -12, scale: 0.98 }}
               animate={{ y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -8 }}
               transition={{ type: "spring", stiffness: 380, damping: 28 }}
               className="mt-4 flex items-center justify-between gap-3 rounded-[20px] bg-ink px-4 py-3 text-cream shadow-lg"
               role="status"
@@ -626,6 +658,7 @@ export function App() {
               </Btn>
             </motion.div>
         )}
+        </AnimatePresence>
 
         {state.isPending && (
           <div className="flex flex-col items-center gap-4 py-24">
@@ -736,10 +769,13 @@ export function App() {
       </nav>
 
       {/* 点单条 */}
+      <AnimatePresence>
       {cart.length > 0 && tab === "点菜" && (
           <motion.div
+            key="cart-bar"
             initial={{ y: 90 }}
             animate={{ y: 0, opacity: 1 }}
+            exit={{ y: 90, opacity: 0 }}
             transition={{ type: "spring", stiffness: 340, damping: 30 }}
             className="fixed inset-x-0 bottom-24 z-30 mx-auto max-w-[430px] px-4"
           >
@@ -761,6 +797,7 @@ export function App() {
             </Btn>
           </motion.div>
       )}
+      </AnimatePresence>
 
       {/* 点单确认 */}
       <Sheet
@@ -958,15 +995,24 @@ function FeedbackSheet({ open, onClose, page }: { open: boolean; onClose: () => 
         });
         return;
       }
-      const message =
-        typeof rec.error === "string" && rec.error
-          ? rec.error
-          : `提交没成功（${res.status}），检查一下网络再试。`;
+      /* 服务端给了说法就用服务端的（如 Cloudflare 接口未配密钥的 503）；
+         没给说法又 404，说明请求根本没到接口——多半是在空间里打开的，
+         空间没有这个接口，如实告诉用户去 Cloudflare 版提交，不再笼统说网络问题 */
+      let message: string;
+      if (typeof rec.error === "string" && rec.error) {
+        message = rec.error;
+      } else if (res.status === 404) {
+        message =
+          "这个打开方式没有许愿接口（404）：在空间里打开是提交不了的，请到 Cloudflare 部署的 eat 站点里提交，那边点提交就会自动生成 PR。";
+      } else {
+        message = `提交没成功（${res.status}），检查一下网络再试。`;
+      }
       setPhase({ kind: "error", message });
     } catch {
       setPhase({
         kind: "error",
-        message: "没连上许愿接口。Cloudflare 版才能直接提交，确认你打开的是 Cloudflare 部署的那个站点。",
+        message:
+          "没连上许愿接口。在空间里打开是提交不了的，请到 Cloudflare 部署的 eat 站点里提交；如果已经在那边，检查一下网络再试。",
       });
     }
   };
@@ -1336,8 +1382,19 @@ function OrderTab({
   const [openKey, setOpenKey] = useState<string | null>(null);
   const reduce = useReducedMotion();
 
-  /* Hero 滚动视差缩放（Motion useScroll，全局 scrollY，避免绑会卸载的元素） */
-  const { scrollY } = useScroll();
+  /* Hero 滚动视差：真正滚动的是外壳根容器 [data-generated-space-root]，window 不滚，
+     旧写法绑 window 的 useScroll 在空间里纹丝不动，视差从来没生效过。
+     改成自己监听根容器的 scroll 事件驱动 MotionValue（找不到容器时回退 window，
+     Cloudflare 版是普通页面滚动）。 */
+  const scrollY = useMotionValue(0);
+  useEffect(() => {
+    const root = document.querySelector<HTMLElement>("[data-generated-space-root]");
+    const read = () => scrollY.set(root ? root.scrollTop : window.scrollY);
+    read();
+    const target: HTMLElement | Window = root ?? window;
+    target.addEventListener("scroll", read, { passive: true });
+    return () => target.removeEventListener("scroll", read);
+  }, [scrollY]);
   const heroScale = useTransform(scrollY, [0, 340], [1, 0.94]);
   const heroY = useTransform(scrollY, [0, 340], [0, 36]);
   const heroOpacity = useTransform(scrollY, [0, 340], [1, 0.55]);
@@ -1663,6 +1720,7 @@ function PendingTab({
           for (const it of o.items)
             for (const ing of splitIngredients(it.ingredients)) shop.set(ing, (shop.get(ing) ?? 0) + 1);
           const pct = o.items.length === 0 ? 0 : (doneCount / o.items.length) * 100;
+          const boughtCount = [...shop.keys()].filter((ing) => o.checkedIngredients.includes(ing)).length;
           return (
             <Reveal key={o.id} delay={oi * 0.06}>
               <section
@@ -1770,7 +1828,8 @@ function PendingTab({
                       onClick={() => setOpenShop(openShop === o.id ? null : o.id)}
                       className="min-h-11 px-2 py-2 text-base text-tomato"
                     >
-                      买菜清单（{shop.size}样）{openShop === o.id ? "收起" : "展开"}
+                      买菜清单（{shop.size}样{boughtCount > 0 ? ` · 已买${boughtCount}` : ""}）
+                      {openShop === o.id ? "收起" : "展开"}
                     </Btn>
                     <Expand open={openShop === o.id}>
                       <ul className="flex flex-wrap gap-2 pb-2 pt-1">
@@ -2277,6 +2336,22 @@ function RecipesTab({
                   onChange={(e) => setForm({ ...form, minutes: Math.max(1, Number(e.target.value) || 1) })}
                   className={`${inputCls} w-24`}
                 />
+                <div role="group" aria-label="常用用时" className="mt-2 flex flex-wrap gap-1.5">
+                  {[10, 15, 20, 30, 45, 60].map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      aria-pressed={form.minutes === m}
+                      aria-label={`用时${m}分钟`}
+                      onClick={() => setForm({ ...form, minutes: m })}
+                      className={`flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-full px-2.5 text-sm font-bold ${
+                        form.minutes === m ? "bg-tomato text-white" : "bg-soft text-dim"
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div>
                 <p className="mb-2.5 text-base font-bold">辣度</p>
