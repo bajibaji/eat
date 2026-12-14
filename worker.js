@@ -989,6 +989,35 @@ const ACTIONS = {
   regenerateInvite,
 };
 
+let schema0003Ready = false;
+
+async function ensureSchema0003(env) {
+  if (schema0003Ready) return;
+  try {
+    const cols = await env.DB.prepare("PRAGMA table_info(order_items)").all();
+    const have = new Set((cols.results ?? []).map((r) => r.name));
+    const wanted = [
+      ["owner", "TEXT NOT NULL DEFAULT ''"],
+      ["owner_id", "INTEGER"],
+      ["cook", "TEXT NOT NULL DEFAULT ''"],
+      ["cook_id", "INTEGER"],
+      ["declined", "INTEGER NOT NULL DEFAULT 0"],
+    ];
+    for (const [name, def] of wanted) {
+      if (!have.has(name)) {
+        await env.DB.prepare(`ALTER TABLE order_items ADD COLUMN ${name} ${def}`).run();
+      }
+    }
+    await env.DB.prepare(
+      "CREATE TABLE IF NOT EXISTS wishes (id INTEGER PRIMARY KEY AUTOINCREMENT, family_id INTEGER NOT NULL, name TEXT NOT NULL, category TEXT NOT NULL DEFAULT '荤菜', note TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL DEFAULT '', created_by_id INTEGER, created_at INTEGER NOT NULL)",
+    ).run();
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_wishes_family ON wishes (family_id)").run();
+    schema0003Ready = true;
+  } catch (e) {
+    console.error("ensureSchema0003 failed", e);
+  }
+}
+
 const FAMILY_FREE_ACTIONS = new Set(["getState", "createFamily", "joinFamily", "updateMe", "setAiKey"]);
 
 async function handleActions(request, env, user) {
@@ -1006,6 +1035,7 @@ async function handleActions(request, env, user) {
     return json({ error: "先创建或加入一个家庭。" }, 400);
   }
   try {
+    await ensureSchema0003(env);
     return json(await fn(env, payload?.args ?? {}, user));
   } catch (e) {
     if (e instanceof HttpError) return json({ error: e.message }, e.status);
