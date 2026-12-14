@@ -88,27 +88,21 @@ export function guessCategory(name: string): Category {
   return "荤菜";
 }
 
+export function dishKey(raw: string): string {
+  const hit = matchRecipe(raw);
+  return normalizeName(hit?.exact ? hit.recipe.name : raw);
+}
+
 export function quickDish(raw: string): QuickDish {
   const name = raw.trim().slice(0, 30);
   const hit = matchRecipe(name);
-  if (hit) {
-    return {
-      name: hit.exact ? hit.recipe.name : name,
-      category: hit.recipe.category,
-      ingredients: hit.recipe.ingredients,
-      steps: hit.recipe.steps,
-      minutes: hit.recipe.minutes,
-      spice: hit.recipe.spice,
-      fromLibrary: true,
-    };
-  }
   return {
     name,
-    category: guessCategory(name),
+    category: hit ? hit.recipe.category : guessCategory(name),
     ingredients: "",
     steps: "",
-    minutes: 20,
-    spice: 0,
-    fromLibrary: false,
+    minutes: 0,
+    spice: -1,
+    fromLibrary: Boolean(hit),
   };
 }

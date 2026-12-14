@@ -384,8 +384,8 @@ function dishFields(args) {
     category: CATEGORIES.includes(args?.category) ? args.category : "荤菜",
     ingredients: text(args?.ingredients, 500),
     steps: text(args?.steps, 1500),
-    minutes: intIn(args?.minutes, 1, 600, 20),
-    spice: intIn(args?.spice, 0, 3, 0),
+    minutes: intIn(args?.minutes, 0, 600, 0),
+    spice: intIn(args?.spice, -1, 3, -1),
     image:
       typeof args?.image === "string"
         ? /^\/api\/img\/[0-9a-z/-]+$/.test(args.image)
@@ -506,6 +506,12 @@ async function getState(env, _args, user) {
 async function addDish(env, args, user) {
   const f = dishFields(args);
   const owner = await resolveOwner(env, user, args);
+  const dup = await env.DB.prepare(
+    "SELECT id FROM dishes WHERE family_id = ? AND name = ? AND owner_id IS ? AND owner IS ?",
+  )
+    .bind(user.familyId, f.name, owner.id, owner.name)
+    .first();
+  if (dup) throw new HttpError(409, `${owner.name || "未署名"}的菜谱里已经有「${f.name}」了。`);
   const row = await env.DB.prepare(
     "INSERT INTO dishes (name, category, ingredients, steps, minutes, spice, owner, owner_id, favorite, image, created_at, family_id) VALUES (?,?,?,?,?,?,?,?,0,?,?,?)",
   )
@@ -550,7 +556,7 @@ async function addDishes(env, args, user) {
     names.push(f.name);
     stmts.push(
       env.DB.prepare(
-        "INSERT INTO dishes (name, category, ingredients, steps, minutes, spice, owner, owner_id, favorite, image, created_at, family_id) SELECT ?,?,?,?,?,?,?,?,0,?,?,? WHERE NOT EXISTS (SELECT 1 FROM dishes WHERE family_id = ? AND name = ?)",
+        "INSERT INTO dishes (name, category, ingredients, steps, minutes, spice, owner, owner_id, favorite, image, created_at, family_id) SELECT ?,?,?,?,?,?,?,?,0,?,?,? WHERE NOT EXISTS (SELECT 1 FROM dishes WHERE family_id = ? AND name = ? AND owner_id IS ? AND owner IS ?)",
       ).bind(
         f.name,
         f.category,
@@ -565,6 +571,8 @@ async function addDishes(env, args, user) {
         user.familyId,
         user.familyId,
         f.name,
+        owner.id,
+        owner.name,
       ),
     );
   }
@@ -585,6 +593,12 @@ async function updateDish(env, args, user) {
     .first();
   if (!exists) throw new HttpError(404, "这道菜已经不在了。");
   const owner = await resolveOwner(env, user, args);
+  const dup = await env.DB.prepare(
+    "SELECT id FROM dishes WHERE family_id = ? AND name = ? AND owner_id IS ? AND owner IS ? AND id != ?",
+  )
+    .bind(user.familyId, f.name, owner.id, owner.name, id)
+    .first();
+  if (dup) throw new HttpError(409, `${owner.name || "未署名"}的菜谱里已经有「${f.name}」了。`);
   const image = f.image === undefined ? exists.image || "" : f.image;
   await env.DB.prepare(
     "UPDATE dishes SET name=?, category=?, ingredients=?, steps=?, minutes=?, spice=?, owner=?, owner_id=?, image=? WHERE id=? AND family_id=?",
@@ -636,8 +650,10 @@ async function placeOrder(env, args, user) {
     if (dishId == null && it?.newDish) {
       const nf = dishFields(it.newDish);
       dishName = nf.name;
-      const existing = await env.DB.prepare("SELECT id FROM dishes WHERE name = ? AND family_id = ?")
-        .bind(nf.name, user.familyId)
+      const existing = await env.DB.prepare(
+        "SELECT id FROM dishes WHERE family_id = ? AND name = ? AND owner_id IS ? AND owner IS ?",
+      )
+        .bind(user.familyId, nf.name, user.id, orderedBy)
         .first();
       if (existing) {
         dishId = existing.id;
