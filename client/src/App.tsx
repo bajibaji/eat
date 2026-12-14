@@ -514,6 +514,13 @@ export function App() {
     return () => cancelAnimationFrame(raf);
   }, [tab, data]);
 
+  /* 切页签回到顶部：真正滚动的是外壳根容器，window 只是兜底。
+     不然在长列表底部切过去，新页签也停在半中间，还得往上翻。 */
+  useEffect(() => {
+    document.querySelector("[data-generated-space-root]")?.scrollTo({ top: 0 });
+    window.scrollTo({ top: 0 });
+  }, [tab]);
+
   const pending = useMemo(
     () =>
       (data?.orders ?? [])
@@ -582,8 +589,8 @@ export function App() {
             </Btn>
           </div>
           <div className="flex items-center gap-2">
-          <Btn variant="soft" onClick={() => setFeedbackOpen(true)} ariaLabel="反馈问题" className="min-h-11 px-4 py-2 text-sm">
-            反馈问题
+          <Btn variant="soft" onClick={() => setFeedbackOpen(true)} ariaLabel="许愿" className="min-h-11 px-4 py-2 text-sm">
+            许愿
           </Btn>
           <motion.button
             type="button"
@@ -856,7 +863,7 @@ export function App() {
         setNotice={setNotice}
       />
 
-      {/* 反馈问题：填好确认提交，Cloudflare 接口自动在 bajibaji/eat 生成 PR */}
+      {/* 许愿：填好点提交，Cloudflare 接口自动在 bajibaji/eat 生成 PR 条目 */}
       <FeedbackSheet open={feedbackOpen} onClose={() => setFeedbackOpen(false)} page={tab} />
 
       {/* 更新公告：没看过的更新合并展示，关掉才记已看 */}
@@ -908,7 +915,7 @@ export function App() {
   );
 }
 
-/* ---------- 反馈问题 ---------- */
+/* ---------- 许愿（原反馈问题） ---------- */
 
 /* 提交后由 Cloudflare 上的 eat Worker 接口（worker.js 里的 /api/feedback）拿密钥
    自动在 bajibaji/eat 建分支和 PR，不跳 GitHub 页面。接口地址相对当前站点：
@@ -939,8 +946,6 @@ function FeedbackSheet({ open, onClose, page }: { open: boolean; onClose: () => 
           body: body.trim(),
           page,
           version: LATEST_VERSION,
-          userAgent: navigator.userAgent,
-          screen: `${window.screen.width}×${window.screen.height}`,
         }),
       });
       const data: unknown = await res.json().catch(() => null);
@@ -961,7 +966,7 @@ function FeedbackSheet({ open, onClose, page }: { open: boolean; onClose: () => 
     } catch {
       setPhase({
         kind: "error",
-        message: "没连上反馈接口。Cloudflare 版才能直接提交，确认你打开的是 Cloudflare 部署的那个站点。",
+        message: "没连上许愿接口。Cloudflare 版才能直接提交，确认你打开的是 Cloudflare 部署的那个站点。",
       });
     }
   };
@@ -976,13 +981,13 @@ function FeedbackSheet({ open, onClose, page }: { open: boolean; onClose: () => 
   };
 
   return (
-    <Sheet open={open} onClose={close} title="反馈问题">
+    <Sheet open={open} onClose={close} title="许愿">
       <div className="space-y-4">
         {phase.kind === "done" ? (
           <>
             <p className="text-base font-medium text-ink">
-              提交好了，已经在 eat 仓库自动生成 PR{phase.prNumber > 0 ? ` #${phase.prNumber}` : ""}，不用再去
-              GitHub 点什么。
+              愿望提交好了，已经在 eat 仓库自动生成 PR{phase.prNumber > 0 ? ` #${phase.prNumber}` : ""}，成了一条
+              具体的工作事项，不用再去 GitHub 点什么。
             </p>
             <a
               href={phase.prUrl}
@@ -996,7 +1001,7 @@ function FeedbackSheet({ open, onClose, page }: { open: boolean; onClose: () => 
             <button
               type="button"
               onClick={close}
-              aria-label="完成，关闭反馈"
+              aria-label="完成，关闭许愿"
               className="flex min-h-12 w-full items-center justify-center rounded-full bg-tomato text-lg font-extrabold text-white shadow-[0_10px_24px_-10px_rgba(108,43,217,0.7)]"
             >
               完成
@@ -1005,30 +1010,31 @@ function FeedbackSheet({ open, onClose, page }: { open: boolean; onClose: () => 
         ) : (
           <>
             <p className="text-base font-medium text-dim">
-              写下遇到的问题，点确认提交就会自动在 eat 仓库生成一条 PR，不用跳去 GitHub 手动建。
+              想要什么新东西、哪里用着不顺手，写下来点提交愿望，就会自动变成 eat 仓库里的一条 PR
+              工作事项，不用跳去 GitHub、不用再登录。
             </p>
             <div>
               <label htmlFor="fb-title" className="mb-1.5 block text-base font-bold">
-                标题
+                愿望
               </label>
               <input
                 id="fb-title"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="一句话说清问题"
+                placeholder="一句话说清想要什么"
                 maxLength={80}
                 className={inputCls}
               />
             </div>
             <div>
               <label htmlFor="fb-body" className="mb-1.5 block text-base font-bold">
-                具体情况
+                细说一下
               </label>
               <textarea
                 id="fb-body"
                 value={body}
                 onChange={(e) => setBody(e.target.value)}
-                placeholder="在哪一页、点了什么、出现什么问题…"
+                placeholder="想要什么样、现在哪里不顺手…"
                 maxLength={1000}
                 rows={5}
                 className={`${inputCls} resize-none`}
@@ -1043,16 +1049,16 @@ function FeedbackSheet({ open, onClose, page }: { open: boolean; onClose: () => 
               type="button"
               onClick={() => void submit()}
               disabled={!ready || phase.kind === "sending"}
-              aria-label="确认提交反馈，自动生成 PR"
+              aria-label="提交愿望，自动生成 PR"
               className={`flex min-h-12 w-full items-center justify-center rounded-full text-lg font-extrabold text-white transition-opacity ${
                 ready && phase.kind !== "sending"
                   ? "bg-tomato shadow-[0_10px_24px_-10px_rgba(108,43,217,0.7)]"
                   : "cursor-not-allowed bg-dim opacity-50"
               }`}
             >
-              {phase.kind === "sending" ? "正在提交…" : phase.kind === "error" ? "再试一次" : "确认提交"}
+              {phase.kind === "sending" ? "正在提交…" : phase.kind === "error" ? "再试一次" : "提交愿望"}
             </button>
-            {!ready && <p className="text-center text-sm font-medium text-dim">标题和具体情况都填上才能提交。</p>}
+            {!ready && <p className="text-center text-sm font-medium text-dim">愿望和细说都填上才能提交。</p>}
           </>
         )}
       </div>
@@ -1221,7 +1227,7 @@ function DishCard({
               <img
                 src={image}
                 alt={`${name}成品图`}
-                loading="lazy"
+                loading="lazy" decoding="async"
                 onError={() => setImgOk(false)}
                 className="absolute inset-0 h-full w-full object-cover"
               />
@@ -1275,7 +1281,7 @@ function DishCard({
             </Expand>
 
             <div className="mt-auto flex items-center justify-between pt-3">
-              <Btn variant="ghost" ariaLabel={`${name}做法`} ariaExpanded={open} onClick={onToggleOpen} className="min-h-11 px-2 py-2 text-sm text-tomato">
+              <Btn variant="ghost" ariaLabel={open ? `收起${name}做法` : `展开${name}做法`} ariaExpanded={open} onClick={onToggleOpen} className="min-h-11 px-2 py-2 text-sm text-tomato">
                 {open ? "收起" : "做法"}
               </Btn>
               {qty > 0 ? (
@@ -1721,7 +1727,7 @@ function PendingTab({
                           <img
                             src={DISH_IMAGES[it.dishName]}
                             alt={`${it.dishName}成品图`}
-                            loading="lazy"
+                            loading="lazy" decoding="async"
                             className="size-11 shrink-0 rounded-full object-cover ring-1 ring-line"
                           />
                         )}
@@ -1798,15 +1804,25 @@ function PendingTab({
                 )}
 
                 <div className="mt-4 flex gap-2">
-                  {o.status === "待做" && (
-                    <Btn
-                      disabled={setStatus.isPending}
-                      onClick={() => setStatus.mutate({ id: o.id, status: "做着呢" })}
-                      className="h-13 flex-1 py-3.5 text-lg font-extrabold"
-                    >
-                      接单，开做
-                    </Btn>
-                  )}
+                  {o.status === "待做" &&
+                    (o.items.length > 0 && doneCount === o.items.length ? (
+                      <Btn
+                        variant="leaf"
+                        disabled={setStatus.isPending}
+                        onClick={() => setStatus.mutate({ id: o.id, status: "开饭了" })}
+                        className="h-13 flex-1 py-3.5 text-lg font-extrabold"
+                      >
+                        都做好了，开饭
+                      </Btn>
+                    ) : (
+                      <Btn
+                        disabled={setStatus.isPending}
+                        onClick={() => setStatus.mutate({ id: o.id, status: "做着呢" })}
+                        className="h-13 flex-1 py-3.5 text-lg font-extrabold"
+                      >
+                        接单，开做
+                      </Btn>
+                    ))}
                   {o.status === "做着呢" && (
                     <Btn
                       variant="leaf"
@@ -1872,6 +1888,7 @@ function RecipesTab({
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
   const [openId, setOpenId] = useState<number | null>(null);
   const [who, setWho] = useState<string>("全部");
+  const [query, setQuery] = useState("");
 
   const save = useMutation({
     mutationFn: async (f: DishForm) => {
@@ -1920,8 +1937,10 @@ function RecipesTab({
     if (i >= 0) return i;
     return owner === "" ? people.length + 1 : people.length;
   };
+  const q = query.trim();
   const shownDishes = data.dishes
     .filter((d) => who === "全部" || (who === "未署名" ? d.owner === "" : d.owner === who))
+    .filter((d) => q === "" || d.name.includes(q) || d.ingredients.includes(q))
     .slice()
     .sort((a, b) => ownerRank(a.owner) - ownerRank(b.owner));
   const filterOptions = [
@@ -1963,6 +1982,30 @@ function RecipesTab({
         <PillGroup label="看谁的菜谱" layoutId="owner-pill" options={filterOptions} value={who} onChange={setWho} />
       </div>
 
+      <div className="relative mt-3">
+        <span aria-hidden className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-lg text-dim">
+          ⌕
+        </span>
+        <input
+          type="search"
+          aria-label="搜菜谱"
+          placeholder="搜菜名或食材"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          className="h-13 w-full rounded-full bg-card py-3.5 pl-11 pr-11 text-base text-ink shadow-sm outline-none ring-1 ring-line transition placeholder:text-dim focus:ring-2 focus:ring-tomato"
+        />
+        {query !== "" && (
+          <Btn
+            variant="soft"
+            ariaLabel="清掉搜索"
+            onClick={() => setQuery("")}
+            className="absolute right-1 top-1/2 size-11 -translate-y-1/2"
+          >
+            ×
+          </Btn>
+        )}
+      </div>
+
       {data.dishes.length === 0 && (
         <p className="py-10 text-center text-lg font-medium text-dim">
           还没有自家菜谱。
@@ -1971,7 +2014,9 @@ function RecipesTab({
         </p>
       )}
       {data.dishes.length > 0 && shownDishes.length === 0 && (
-        <p className="py-10 text-center text-lg font-medium text-dim">{who}名下还没有菜，加一道吧。</p>
+        <p className="py-10 text-center text-lg font-medium text-dim">
+          {q !== "" ? `没搜到「${q}」，换个词试试。` : `${who}名下还没有菜，加一道吧。`}
+        </p>
       )}
 
       <ul className="mt-5 space-y-3">
@@ -1998,7 +2043,7 @@ function RecipesTab({
                       <img
                         src={DISH_IMAGES[d.name]}
                         alt={`${d.name}成品图`}
-                        loading="lazy"
+                        loading="lazy" decoding="async"
                         className="size-14 shrink-0 rounded-2xl object-cover ring-1 ring-line"
                       />
                     ) : (
@@ -2094,7 +2139,7 @@ function RecipesTab({
                         <img
                           src={DISH_IMAGES[c.name]}
                           alt={`${c.name}成品图`}
-                          loading="lazy"
+                          loading="lazy" decoding="async"
                           className="size-11 shrink-0 rounded-xl object-cover ring-1 ring-line"
                         />
                       ) : (
@@ -2355,7 +2400,7 @@ function HistoryTab({
                         key={i.id}
                         src={DISH_IMAGES[i.dishName]}
                         alt={`${i.dishName}成品图`}
-                        loading="lazy"
+                        loading="lazy" decoding="async"
                         className="size-14 rounded-xl object-cover ring-1 ring-line"
                       />
                     ))}
