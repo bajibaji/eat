@@ -7,7 +7,7 @@
 
 - `client/` — 前端源码（React 19 + Vite + Tailwind v4 + Motion + GSAP + three）。
   `client/public/dishes/` 是 26 张内置菜品图，构建时原样复制到 `public/`。
-- `public/` — `bun run build` 产出的成品（静态文件），Worker 的 assets 目录。
+- `public/` — `bun run build:app` 产出的成品（静态文件），Worker 的 assets 目录。
 - `worker.js` — 部署入口：
   - `/actions` — 数据接口，读写 D1（绑定 `DB`），菜谱、点单、买菜勾选都在这里；
   - `/api/upload`、`/api/img/<key>` — 用户上传的菜品图，存 KV（绑定 `IMAGES`）；
@@ -20,7 +20,7 @@
 
 ```bash
 bun install
-bun run build            # 产出 public/
+bun run build:app        # 重新生成 public/ 成品（改了 client/ 源码后要跑）
 npx wrangler dev --port 8787   # 本地 Worker + 本地 D1/KV
 ```
 
@@ -54,11 +54,14 @@ npx wrangler d1 execute eat-db --remote --file=migrations/0001_init.sql
 日常：
 
 ```bash
-bun run build
+bun run build:app   # 改了 client/ 前端源码才需要
+bun run build       # 只校验 public/ 成品在不在（Cloudflare 构建跑的就是这个）
 npx wrangler deploy
 ```
 
-推到 `main` 后 Cloudflare 也会自动部署；构建命令是 `bun run build`（会重新生成 `public/`）。
+推到 `main` 后 Cloudflare 也会自动部署：构建命令是 `npm run build`，只校验 `public/` 成品在不在，
+**不从源码重新构建**（Cloudflare 构建环境里 vite/依赖不一定装得上）。所以改完前端要先本地
+`bun run build:app` 把成品提交进 `public/` 再推。自定义域 `eat.bajibaji.party` 在 Cloudflare 控制台托管，不写进 `wrangler.jsonc`。
 
 ## 密钥（Cloudflare → Worker `eat` → 设置 → 变量和机密）
 
