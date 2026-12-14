@@ -3,11 +3,6 @@
   "name": "eat",
   "main": "worker.js",
   "compatibility_date": "2025-01-01",
-  // 自定义域名：大陆访问比 workers.dev 稳；写进配置保证每次部署都保留。
-  // workers.dev 也留着（旧链接还能用），预览地址不需要
-  "workers_dev": true,
-  "preview_urls": false,
-  "routes": [{ "pattern": "eat.bajibaji.party", "custom_domain": true }],
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
