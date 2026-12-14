@@ -28,3 +28,44 @@ export const DISH_IMAGES: Record<string, string> = {
   "皮蛋豆腐": `${base}dishes/dish-25.jpg`,
   "口水鸡": `${base}dishes/dish-26.jpg`,
 };
+
+const ICON_RULES: [RegExp, string][] = [
+  [/咖喱/, "🍛"],
+  [/寿司|刺身/, "🍣"],
+  [/披萨|比萨/, "🍕"],
+  [/汉堡/, "🍔"],
+  [/面|粉|米线/, "🍜"],
+  [/饺|馄饨|云吞|抄手|包子|烧麦/, "🥟"],
+  [/炒饭|盖饭|米饭|饭/, "🍚"],
+  [/粥/, "🥣"],
+  [/汤|羹|煲/, "🍲"],
+  [/饼/, "🥞"],
+  [/凉拌|沙拉|拍黄瓜/, "🥗"],
+  [/虾|蟹|龙虾|螃蟹/, "🦐"],
+  [/鱼|贝|蛤|鱿鱼|海鲜/, "🐟"],
+  [/鸡|鸭|鹅|翅|腿/, "🍗"],
+  [/牛|羊|猪|排骨|肉|蹄|肚|肝/, "🥩"],
+  [/蛋/, "🍳"],
+  [/菜|豆腐|豆干|腐竹|茄|瓜|菇|笋|藕|菌|薯|萝卜|土豆|山药|木耳|海带|番茄|西红柿|菠菜|生菜|白菜|芹|韭|葱|蒜|椒|花菜|西蓝花|西兰花|百合|莴笋|豆芽/, "🥬"],
+  [/火锅|锅/, "🍲"],
+];
+
+export function dishIcon(name: string, category?: string): string {
+  for (const [rule, icon] of ICON_RULES) {
+    if (rule.test(name)) return icon;
+  }
+  switch (category) {
+    case "荤菜":
+      return "🥩";
+    case "素菜":
+      return "🥬";
+    case "汤":
+      return "🍲";
+    case "主食":
+      return "🍚";
+    case "凉菜":
+      return "🥗";
+    default:
+      return "🍽";
+  }
+}

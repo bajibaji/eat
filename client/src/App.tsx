@@ -27,8 +27,16 @@ import {
   type SessionUser,
   type State,
 } from "./api";
-import { CATALOG, type CatalogDish } from "./catalog";
-import { DISH_IMAGES } from "./dishImages";
+import { CATALOG, RECIPE_LIBRARY, type CatalogDish } from "./catalog";
+import {
+  matchRecipe,
+  normalizeName,
+  parseQuickAdd,
+  quickDish,
+  suggestRecipes,
+  type QuickDish,
+} from "./quickAdd";
+import { DISH_IMAGES, dishIcon } from "./dishImages";
 import {
   AuroraBackground,
   Magnet,
@@ -48,10 +56,20 @@ type ThemePref = "auto" | "light" | "dark";
 
 const CATEGORIES: Category[] = ["荤菜", "素菜", "汤", "主食", "凉菜"];
 
+const dishImageCache = new Map<string, string | undefined>();
 function dishImage(image: string | undefined, name: string): string | undefined {
-  return image || DISH_IMAGES[name];
+  if (image) return image;
+  if (dishImageCache.has(name)) return dishImageCache.get(name);
+  let url = DISH_IMAGES[name];
+  if (!url) {
+    const hit = matchRecipe(name);
+    if (hit) url = DISH_IMAGES[hit.recipe.name];
+  }
+  dishImageCache.set(name, url);
+  return url;
 }
 const SPICE = ["不辣", "微辣", "中辣", "很辣"];
+const CATALOG_NAMES = new Set(CATALOG.map((c) => c.name));
 const MEALS: Meal[] = ["早餐", "午餐", "晚餐"];
 const ALL_TABS: Tab[] = ["点菜", "待做", "菜谱", "记录"];
 
@@ -1834,18 +1852,13 @@ function DishCard({
                 className="absolute inset-0 h-full w-full object-cover"
               />
             ) : (
-              <>
-                <span
-                  aria-hidden
-                  className="absolute -right-1 -top-4 text-[92px] font-extrabold leading-none opacity-25"
-                  style={{ color: c.fg }}
-                >
-                  {name.slice(0, 1)}
-                </span>
-                <span className="absolute bottom-2.5 left-3.5 text-4xl font-extrabold" style={{ color: c.fg }}>
-                  {name.slice(0, 1)}
-                </span>
-              </>
+              <span
+                aria-hidden
+                className="absolute inset-0 flex items-center justify-center text-6xl"
+                style={{ filter: "saturate(0.9)" }}
+              >
+                {dishIcon(name, category)}
+              </span>
             )}
             {tag && (
               <span className="absolute right-3 top-3 rounded-full bg-white/85 px-2.5 py-0.5 text-xs font-bold text-tomato-deep">
@@ -1868,7 +1881,13 @@ function DishCard({
                 onClick={onToggleOpen}
                 className="min-w-0 flex-1 cursor-pointer text-left"
               >
-                <span className="block text-xl font-extrabold leading-tight tracking-tight">{name}</span>
+                <span
+                  className={`block font-extrabold leading-tight tracking-tight ${
+                    name.length > 6 ? "text-lg" : "text-xl"
+                  }`}
+                >
+                  {name}
+                </span>
                 <span className="mt-1 block text-sm font-medium text-dim">
                   {category} · 约{minutes}分钟{extraMeta ? ` · ${extraMeta}` : ""}
                 </span>
@@ -1992,6 +2011,31 @@ function OrderTab({
   const recommended = CATALOG.filter(
     (c) => !homeNames.has(c.name) && cat !== "收藏" && match(c.name, c.category, c.ingredients),
   );
+  const q = query.trim();
+  const hitQuery = (c: CatalogDish) =>
+    q === "" ||
+    c.name.includes(q) ||
+    c.ingredients.includes(q) ||
+    (c.aliases ?? []).some((a) => a.includes(q));
+  const extraHits =
+    cat === "收藏" || (q === "" && cat === "全部")
+      ? []
+      : RECIPE_LIBRARY.filter(
+          (c) =>
+            !homeNames.has(c.name) &&
+            !CATALOG_NAMES.has(c.name) &&
+            (cat === "全部" || c.category === cat) &&
+            hitQuery(c),
+        );
+  const discovered = [
+    ...recommended.map((c) => ({ c, key: `cat-${c.name}` })),
+    ...extraHits.map((c) => ({ c, key: `lib-${c.name}` })),
+  ];
+  const discoveryTitle = q
+    ? "菜谱里还搜到"
+    : cat !== "全部" && cat !== "收藏"
+      ? `更多${cat}`
+      : "家常推荐";
   const groups = groupByOwner(home, members);
   const todayPending = pending.filter((o) => o.mealDate === dateStr(new Date()));
 
@@ -2014,6 +2058,15 @@ function OrderTab({
   };
 
   const qtyOf = (key: string) => cart.find((c) => c.key === key)?.qty ?? 0;
+  const freeMatch = useMemo(() => (freeName.trim() ? matchRecipe(freeName) : null), [freeName]);
+  const freeHit = freeMatch?.exact ? freeMatch : null;
+  const freeHits = useMemo(
+    () =>
+      freeName.trim() && !freeMatch?.exact
+        ? suggestRecipes(freeName, 3).filter((c) => normalizeName(c.name) !== normalizeName(freeName))
+        : [],
+    [freeName, freeMatch],
+  );
 
   return (
     <div>
@@ -2152,38 +2205,38 @@ function OrderTab({
         </Fragment>
       ))}
 
-      {recommended.length > 0 && (
+      {discovered.length > 0 && (
         <>
-          <SectionHead title="家常推荐" sub="点过就进我家菜谱" />
+          <SectionHead
+            title={discoveryTitle}
+            sub="点过就进我家菜谱"
+          />
           <ul className="mt-4 grid grid-cols-2 items-stretch gap-3">
-            {recommended.map((c, i) => {
-              const key = `cat-${c.name}`;
-              return (
-                <li key={key} className="h-full">
-                  <DishCard
-                    index={i}
-                    name={c.name}
-                    category={c.category}
-                    minutes={c.minutes}
-                    spice={c.spice}
-                    ingredients={c.ingredients}
-                    steps={c.steps}
-                    image={DISH_IMAGES[c.name]}
-                    tag="推荐"
-                    qty={qtyOf(key)}
-                    open={openKey === key}
-                    onToggleOpen={() => setOpenKey(openKey === key ? null : key)}
-                    onAdd={() => addToCart({ key, dishId: null, name: c.name, minutes: c.minutes, newDish: c })}
-                    onQty={(q) => setQty(key, q)}
-                  />
-                </li>
-              );
-            })}
+            {discovered.map(({ c, key }, i) => (
+              <li key={key} className="h-full">
+                <DishCard
+                  index={i}
+                  name={c.name}
+                  category={c.category}
+                  minutes={c.minutes}
+                  spice={c.spice}
+                  ingredients={c.ingredients}
+                  steps={c.steps}
+                  image={dishImage(undefined, c.name)}
+                  tag="推荐"
+                  qty={qtyOf(key)}
+                  open={openKey === key}
+                  onToggleOpen={() => setOpenKey(openKey === key ? null : key)}
+                  onAdd={() => addToCart({ key, dishId: null, name: c.name, minutes: c.minutes, newDish: c })}
+                  onQty={(q) => setQty(key, q)}
+                />
+              </li>
+            ))}
           </ul>
         </>
       )}
 
-      {home.length === 0 && recommended.length === 0 && (
+      {home.length === 0 && discovered.length === 0 && (
         <p className="py-12 text-center text-lg font-medium text-dim">没找到这道菜，下面直接写菜名点。</p>
       )}
 
@@ -2209,14 +2262,44 @@ function OrderTab({
                   setNotice("先写个菜名。");
                   return;
                 }
-                addToCart({ key: `free-${name}`, dishId: null, name, minutes: null, newDish: null });
+                const recipe = freeHit?.recipe ?? null;
+                const dishName = recipe ? recipe.name : name;
+                addToCart({
+                  key: `free-${dishName}`,
+                  dishId: null,
+                  name: dishName,
+                  minutes: recipe?.minutes ?? null,
+                  newDish: recipe,
+                });
                 setFreeName("");
-                setNotice(`${name} 已加入点单。`);
+                setNotice(
+                  recipe ? `${dishName} 已加入点单，会带上做法。` : `${dishName} 已加入点单。`,
+                );
               }}
             >
               加入点单
             </Btn>
           </div>
+          {freeHit && (
+            <p aria-live="polite" className="mt-2 text-sm font-medium leading-relaxed text-dim">
+              内置菜谱认识这道菜，下单会带上做法，做完自动收进自家菜谱。
+            </p>
+          )}
+          {freeHits.length > 0 && (
+            <div role="group" aria-label="菜名建议" aria-live="polite" className="mt-2 flex flex-wrap items-center gap-1.5">
+              <span className="text-sm font-medium text-dim">是不是：</span>
+              {freeHits.map((c) => (
+                <button
+                  key={c.name}
+                  type="button"
+                  onClick={() => setFreeName(c.name)}
+                  className="flex min-h-11 cursor-pointer items-center rounded-full bg-soft px-3.5 text-sm font-bold text-ink"
+                >
+                  {c.name}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </Reveal>
     </div>
@@ -2359,13 +2442,20 @@ function PendingTab({
                               </motion.span>
                             )}
                         </motion.button>
-                        {dishImage(it.image, it.dishName) && (
+                        {dishImage(it.image, it.dishName) ? (
                           <img
                             src={dishImage(it.image, it.dishName)}
                             alt={`${it.dishName}成品图`}
                             loading="lazy" decoding="async"
                             className="size-11 shrink-0 rounded-full object-cover ring-1 ring-line"
                           />
+                        ) : (
+                          <span
+                            aria-hidden
+                            className="flex size-11 shrink-0 items-center justify-center rounded-full bg-soft text-xl"
+                          >
+                            {dishIcon(it.dishName)}
+                          </span>
                         )}
                         <button
                           type="button"
@@ -2507,6 +2597,199 @@ type DishForm = {
   image: string;
 };
 
+function QuickAddSheet({
+  open,
+  onClose,
+  myName,
+  members,
+  existing,
+  onSaved,
+  onWriteDetail,
+}: {
+  open: boolean;
+  onClose: () => void;
+  myName: string;
+  members: Member[];
+  existing: Set<string>;
+  onSaved: (r: { added: string[]; skipped: string[]; failed: string[] }) => void;
+  onWriteDetail: () => void;
+}) {
+  const [text, setText] = useState("");
+  const [owner, setOwner] = useState(myName);
+  const [hidden, setHidden] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const people = [...new Set([myName, ...members.map((m) => m.name)])];
+
+  useEffect(() => {
+    if (!open) return;
+    setOwner(myName);
+    setError("");
+    setHidden([]);
+  }, [open, myName]);
+
+  const rows = useMemo(() => {
+    const seen = new Set<string>();
+    const out: (QuickDish & { dup: boolean })[] = [];
+    for (const n of parseQuickAdd(text).slice(0, 30)) {
+      const d = quickDish(n);
+      if (seen.has(d.name) || hidden.includes(d.name)) continue;
+      seen.add(d.name);
+      out.push({ ...d, dup: existing.has(d.name) });
+    }
+    return out;
+  }, [text, hidden, existing]);
+  const overflow = useMemo(() => Math.max(0, parseQuickAdd(text).length - 30), [text]);
+  const fresh = rows.filter((r) => !r.dup);
+
+  const submit = async () => {
+    if (fresh.length === 0 || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const member = members.find((m) => m.name === owner);
+      const ownerArgs =
+        owner === "未署名"
+          ? { ownerId: null }
+          : member
+            ? { ownerId: member.id, owner }
+            : { owner };
+      const res = await api.addDishes({
+        dishes: fresh.map((r) => ({
+          name: r.name,
+          category: r.category,
+          ingredients: r.ingredients,
+          steps: r.steps,
+          minutes: r.minutes,
+          spice: r.spice,
+        })),
+        ...ownerArgs,
+      });
+      setText("");
+      setHidden([]);
+      onSaved(res);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "没加上，再试一次。");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const label = busy
+    ? "加着…"
+    : fresh.length > 0
+      ? `加 ${fresh.length} 道进菜谱`
+      : rows.length > 0
+        ? "这些都在菜谱里了"
+        : text.trim()
+          ? "没有要加的菜"
+          : "先写菜名";
+
+  return (
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title="加菜"
+      panelClassName="h-[86dvh]"
+      footer={
+        <div className="pb-3">
+          <Btn
+            disabled={busy || fresh.length === 0}
+            onClick={() => void submit()}
+            className="h-14 w-full text-lg font-extrabold"
+          >
+            {label}
+          </Btn>
+          <button
+            type="button"
+            onClick={onWriteDetail}
+            className="mt-1 flex min-h-11 w-full cursor-pointer items-center justify-center text-sm font-bold text-dim"
+          >
+            要写做法、传照片？用详细表单写一道
+          </button>
+        </div>
+      }
+    >
+      <div className="space-y-5">
+        <div>
+          <label htmlFor="quick-add" className="mb-2 block text-base font-bold">
+            菜名，一行一道
+          </label>
+          <textarea
+            id="quick-add"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            rows={4}
+            maxLength={1200}
+            placeholder={"酸菜鱼\n可乐鸡翅\n凉拌木耳"}
+            className={`${inputCls} resize-none text-lg leading-relaxed`}
+          />
+          <p className="mt-2 text-sm font-medium leading-relaxed text-dim">
+            顿号、逗号连着写也行。认识的菜会自动带上主料、做法和用时，不认识的先存个名字。
+          </p>
+          {overflow > 0 && (
+            <p className="mt-2 text-sm font-semibold text-tomato">
+              一次最多 30 道，后面还有 {overflow} 道这次先不加。
+            </p>
+          )}
+        </div>
+        {rows.length === 0 && hidden.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setHidden([])}
+            className="flex min-h-11 cursor-pointer items-center rounded-full bg-soft px-4 text-sm font-bold text-ink"
+          >
+            恢复刚才排除的 {hidden.length} 道
+          </button>
+        )}
+        {rows.length > 0 && (
+          <ul aria-label="要加的菜" className="space-y-2">
+            {rows.map((r) => (
+              <li key={r.name} className="flex items-center gap-2 rounded-2xl bg-soft px-4 py-2.5">
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-base font-bold">{r.name}</span>
+                  <span className="block truncate text-sm font-medium text-dim">
+                    {r.dup
+                      ? "菜谱里已经有了"
+                      : r.fromLibrary
+                        ? `${r.category} · 约${r.minutes}分钟 · 带做法`
+                        : `${r.category} · 先存名字，之后可补做法`}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  aria-label={`这次不加${r.name}`}
+                  onClick={() => setHidden([...hidden, r.name])}
+                  className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-lg font-bold text-dim"
+                >
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {rows.length > 0 && (
+          <div>
+            <p className="mb-2.5 text-base font-bold">算谁的菜谱</p>
+            <PillGroup
+              label="算谁的菜谱"
+              layoutId="quick-owner-pill"
+              options={[...people, "未署名"]}
+              value={owner}
+              onChange={setOwner}
+            />
+          </div>
+        )}
+        {error && (
+          <p role="alert" className="text-sm font-semibold text-tomato">
+            {error}
+          </p>
+        )}
+      </div>
+    </Sheet>
+  );
+}
+
 function DishPhotoPicker({
   form,
   onChange,
@@ -2541,8 +2824,8 @@ function DishPhotoPicker({
         {preview ? (
           <img src={preview} alt="成品图预览" className="size-full object-cover" />
         ) : (
-          <span className="flex size-full items-center justify-center text-2xl font-extrabold text-dim">
-            {form.name.trim().slice(0, 1) || "图"}
+          <span className="flex size-full items-center justify-center text-3xl">
+            {dishIcon(form.name, form.category)}
           </span>
         )}
       </div>
@@ -3014,6 +3297,44 @@ function RecipesTab({
   const [query, setQuery] = useState("");
   const [aiOpen, setAiOpen] = useState(false);
   const [aiPublished, setAiPublished] = useState("");
+  const [quickOpen, setQuickOpen] = useState(false);
+  const existingNames = useMemo(() => new Set(data.dishes.map((d) => d.name)), [data.dishes]);
+
+  const openNewDish = () => {
+    setQuickOpen(false);
+    setFormError("");
+    setForm({
+      id: null,
+      name: "",
+      category: "荤菜",
+      ingredients: "",
+      steps: "",
+      minutes: 20,
+      spice: 0,
+      owner: myName,
+      ownerId: myId,
+      image: "",
+    });
+  };
+  const fillRecipe = (c: CatalogDish) => {
+    if (!form) return;
+    const typed = form.name.trim();
+    const keepName = normalizeName(typed).length >= normalizeName(c.name).length;
+    setForm({
+      ...form,
+      name: keepName ? typed : c.name,
+      category: c.category,
+      ingredients: c.ingredients,
+      steps: c.steps,
+      minutes: c.minutes,
+      spice: c.spice,
+    });
+  };
+  const nameHits = useMemo(() => {
+    const name = form?.name.trim() ?? "";
+    if (!form || form.id != null || form.steps.trim() || !name) return [];
+    return suggestRecipes(name, 4);
+  }, [form?.name, form?.id, form?.steps]);
 
   const save = useMutation({
     mutationFn: async (f: DishForm) => {
@@ -3105,21 +3426,8 @@ function RecipesTab({
             AI 写菜谱
           </Btn>
           <Btn
-            onClick={() => {
-              setFormError("");
-              setForm({
-                id: null,
-                name: "",
-                category: "荤菜",
-                ingredients: "",
-                steps: "",
-                minutes: 20,
-                spice: 0,
-                owner: myName,
-                ownerId: myId,
-                image: "",
-              });
-            }}
+            onClick={() => setQuickOpen(true)}
+            ariaLabel="快速加菜"
             className="px-4 py-2.5 text-base"
           >
             ＋ 加菜
@@ -3166,7 +3474,7 @@ function RecipesTab({
         <p className="py-10 text-center text-lg font-medium text-dim">
           还没有自家菜谱。
           <br />
-          从下面推荐里加，或者自己写一道。
+          点右上「＋ 加菜」，把会做的菜一口气报进来。
         </p>
       )}
       {data.dishes.length > 0 && shownDishes.length === 0 && (
@@ -3205,10 +3513,10 @@ function RecipesTab({
                     ) : (
                       <span
                         aria-hidden
-                        className="flex size-14 shrink-0 items-center justify-center rounded-2xl text-2xl font-extrabold"
-                        style={{ backgroundColor: c.bg, color: c.fg }}
+                        className="flex size-14 shrink-0 items-center justify-center rounded-2xl text-3xl"
+                        style={{ backgroundColor: c.bg }}
                       >
-                        {d.name.slice(0, 1)}
+                        {dishIcon(d.name, d.category)}
                       </span>
                     )}
                     <button
@@ -3293,9 +3601,9 @@ function RecipesTab({
                   <li key={c.name}>
                     {idx > 0 && <div className="border-t border-line" />}
                     <div className="flex items-center gap-3 py-3">
-                      {DISH_IMAGES[c.name] ? (
+                      {dishImage(undefined, c.name) ? (
                         <img
-                          src={DISH_IMAGES[c.name]}
+                          src={dishImage(undefined, c.name)}
                           alt={`${c.name}成品图`}
                           loading="lazy" decoding="async"
                           className="size-11 shrink-0 rounded-xl object-cover ring-1 ring-line"
@@ -3303,9 +3611,11 @@ function RecipesTab({
                       ) : (
                         <span
                           aria-hidden
-                          className="size-2.5 shrink-0 rounded-full"
-                          style={{ backgroundColor: CAT_STYLE[c.category].fg }}
-                        />
+                          className="flex size-11 shrink-0 items-center justify-center rounded-xl text-xl"
+                          style={{ backgroundColor: CAT_STYLE[c.category].bg }}
+                        >
+                          {dishIcon(c.name, c.category)}
+                        </span>
                       )}
                       <span className="min-w-0 flex-1 truncate text-lg font-bold">
                         {c.name}
@@ -3372,6 +3682,27 @@ function RecipesTab({
                 className={`${inputCls} text-lg ${formError ? "ring-2 ring-tomato" : ""}`}
               />
               {formError && <p className="mt-1.5 text-sm font-semibold text-tomato">{formError}</p>}
+              {nameHits.length > 0 && (
+                <div
+                  role="group"
+                  aria-label="用内置做法填好"
+                  aria-live="polite"
+                  className="mt-2 flex flex-wrap items-center gap-1.5"
+                >
+                  <span className="text-sm font-medium text-dim">带出做法：</span>
+                  {nameHits.map((c) => (
+                    <button
+                      key={c.name}
+                      type="button"
+                      aria-label={`用${c.name}的做法填好`}
+                      onClick={() => fillRecipe(c)}
+                      className="flex min-h-11 cursor-pointer items-center rounded-full bg-soft px-3.5 text-sm font-bold text-ink"
+                    >
+                      {c.name}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
             <div>
               <p className="mb-2.5 text-base font-bold">谁的菜谱</p>
@@ -3480,6 +3811,23 @@ function RecipesTab({
         )}
       </Sheet>
 
+      <QuickAddSheet
+        open={quickOpen}
+        onClose={() => setQuickOpen(false)}
+        myName={myName}
+        members={members}
+        existing={existingNames}
+        onWriteDetail={openNewDish}
+        onSaved={(r) => {
+          setQuickOpen(false);
+          const parts = [r.added.length > 0 ? `加了 ${r.added.length} 道` : "没加新的"];
+          if (r.skipped.length > 0) parts.push(`${r.skipped.length} 道本来就有`);
+          if (r.failed.length > 0) parts.push(`${r.failed.length} 道没加上`);
+          setNotice(`${parts.join("，")}。`);
+          void invalidate();
+        }}
+      />
+
       <AiRecipeSheet
         open={aiOpen}
         onClose={() => setAiOpen(false)}
@@ -3514,6 +3862,29 @@ function HistoryTab({
   const del = useMutation({
     mutationFn: (id: number) => api.deleteOrder({ id }),
     onSuccess: () => setNotice("记录删掉了。"),
+    onError: fail,
+    onSettled: invalidate,
+  });
+  const collect = useMutation({
+    mutationFn: (o: Order) => {
+      const names = [...new Set(o.items.filter((i) => i.dishId == null).map((i) => i.dishName))];
+      return api.addDishes({
+        dishes: names.map((n) => {
+          const d = quickDish(n);
+          return {
+            name: d.name,
+            category: d.category,
+            ingredients: d.ingredients,
+            steps: d.steps,
+            minutes: d.minutes,
+            spice: d.spice,
+          };
+        }),
+        ownerId: data.user.id,
+      });
+    },
+    onSuccess: (r) =>
+      setNotice(r.added.length > 0 ? `收了 ${r.added.length} 道进你的菜谱。` : "这些菜菜谱里已经有了。"),
     onError: fail,
     onSettled: invalidate,
   });
@@ -3623,10 +3994,20 @@ function HistoryTab({
                   ))}
                 </div>
               )}
-              <div className="mt-4 flex gap-2">
+              <div className="mt-4 flex flex-wrap gap-2">
                 <Btn onClick={() => reorder(o)} className="px-5 py-2.5 text-base">
                   再来一单
                 </Btn>
+                {o.status === "开饭了" && o.items.some((i) => i.dishId == null) && (
+                  <Btn
+                    variant="outline"
+                    disabled={collect.isPending}
+                    onClick={() => collect.mutate(o)}
+                    className="px-5 py-2.5 text-base"
+                  >
+                    收进菜谱
+                  </Btn>
+                )}
                 {confirmDelete === o.id ? (
                   <Btn variant="danger-soft" onClick={() => del.mutate(o.id)} className="px-5 py-2.5 text-base">
                     真删？

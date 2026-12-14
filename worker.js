@@ -526,6 +526,56 @@ async function addDish(env, args, user) {
   return { id: row.meta.last_row_id };
 }
 
+async function addDishes(env, args, user) {
+  const list = Array.isArray(args?.dishes) ? args.dishes.slice(0, 30) : [];
+  if (list.length === 0) throw new HttpError(400, "先写菜名。");
+  const owner = await resolveOwner(env, user, args);
+  const added = [];
+  const skipped = [];
+  const failed = [];
+  const names = [];
+  const seen = new Set();
+  const stmts = [];
+  const now = Date.now();
+  for (const item of list) {
+    let f;
+    try {
+      f = dishFields(item);
+    } catch {
+      failed.push(text(item?.name, 30) || "（没名字）");
+      continue;
+    }
+    if (seen.has(f.name)) continue;
+    seen.add(f.name);
+    names.push(f.name);
+    stmts.push(
+      env.DB.prepare(
+        "INSERT INTO dishes (name, category, ingredients, steps, minutes, spice, owner, owner_id, favorite, image, created_at, family_id) SELECT ?,?,?,?,?,?,?,?,0,?,?,? WHERE NOT EXISTS (SELECT 1 FROM dishes WHERE family_id = ? AND name = ?)",
+      ).bind(
+        f.name,
+        f.category,
+        f.ingredients,
+        f.steps,
+        f.minutes,
+        f.spice,
+        owner.name,
+        owner.id,
+        f.image ?? "",
+        now,
+        user.familyId,
+        user.familyId,
+        f.name,
+      ),
+    );
+  }
+  const results = stmts.length > 0 ? await env.DB.batch(stmts) : [];
+  results.forEach((r, i) => {
+    if (Number(r?.meta?.changes ?? 0) > 0) added.push(names[i]);
+    else skipped.push(names[i]);
+  });
+  return { added, skipped, failed };
+}
+
 async function updateDish(env, args, user) {
   const id = intIn(args?.id, 1, Number.MAX_SAFE_INTEGER, 0);
   if (!id) throw new HttpError(400, "找不到这道菜。");
@@ -801,6 +851,7 @@ async function regenerateInvite(env, _args, user) {
 const ACTIONS = {
   getState,
   addDish,
+  addDishes,
   updateDish,
   deleteDish,
   toggleFavorite,

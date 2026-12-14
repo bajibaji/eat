@@ -168,6 +168,8 @@ export const auth = {
 export const api = {
   getState: () => rpc<State>("getState"),
   addDish: (args: DishInput) => rpc<{ id: number }>("addDish", args),
+  addDishes: (args: { dishes: DishInput[]; ownerId?: number | null; owner?: string }) =>
+    rpc<{ added: string[]; skipped: string[]; failed: string[] }>("addDishes", args),
   updateDish: (args: DishInput & { id: number }) => rpc<{ ok: true }>("updateDish", args),
   deleteDish: (args: { id: number }) => rpc<{ ok: true }>("deleteDish", args),
   toggleFavorite: (args: { id: number; favorite: boolean }) => rpc<{ ok: true }>("toggleFavorite", args),
