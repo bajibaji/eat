@@ -1,6 +1,6 @@
 export type CatalogDish = {
   name: string;
-  category: "荤菜" | "素菜" | "汤" | "主食" | "凉菜";
+  category: "荤菜" | "素菜" | "汤" | "主食" | "凉菜" | "甜品" | "饮料";
   ingredients: string;
   steps: string;
   minutes: number;
@@ -113,6 +113,16 @@ const EXTRA: CatalogDish[] = [
   { name: "菌菇汤", category: "汤", ingredients: "白玉菇、蟹味菇、金针菇、姜、葱", steps: "菌菇洗净撕开。\n姜丝爆香，下菌菇炒软。\n加水煮10分钟，加盐撒葱。", minutes: 20, spice: 0 },
   { name: "酸辣汤", category: "汤", ingredients: "豆腐、木耳、鸡蛋、醋、白胡椒、淀粉", steps: "豆腐木耳切丝，加水烧开。\n淋蛋液，勾薄芡。\n加醋和白胡椒，撒葱。", minutes: 20, spice: 2 },
   { name: "海带豆腐汤", category: "汤", ingredients: "海带、豆腐、姜、葱", steps: "海带切段，豆腐切块。\n姜丝爆香，加水烧开下海带。\n下豆腐煮10分钟，加盐撒葱。", minutes: 25, spice: 0 },
+  { name: "银耳莲子羹", category: "甜品", ingredients: "银耳、莲子、红枣、冰糖", steps: "银耳泡发撕小朵，莲子泡软。\n加水大火烧开转小火炖40分钟。\n下红枣和冰糖再炖20分钟。", minutes: 60, spice: 0 },
+  { name: "双皮奶", category: "甜品", ingredients: "牛奶、蛋清、白糖", steps: "牛奶煮到微沸倒碗里晾出奶皮。\n蛋清加糖打匀，和牛奶混合过筛。\n盖膜蒸12分钟，放凉更香。", minutes: 25, spice: 0 },
+  { name: "红糖糍粑", category: "甜品", ingredients: "糯米粉、红糖、黄豆粉", steps: "糯米粉加热水和成团，搓条切段。\n小火煎到两面金黄。\n红糖加水熬成糖浆淋上，撒黄豆粉。", minutes: 20, spice: 0 },
+  { name: "拔丝红薯", category: "甜品", ingredients: "红薯、白糖、油", steps: "红薯去皮切滚刀块，炸到外脆里熟。\n锅留底油下白糖，小火熬成琥珀色糖浆。\n倒回红薯快速翻裹，趁热上桌。", minutes: 25, spice: 0 },
+  { name: "芒果西米露", category: "甜品", ingredients: "芒果、西米、牛奶、炼乳", steps: "西米煮到透明，过凉水备用。\n芒果一半打泥，一半切丁。\n加牛奶炼乳和西米拌匀，放上芒果丁。", minutes: 20, spice: 0 },
+  { name: "酸梅汤", category: "饮料", ingredients: "乌梅、山楂、陈皮、甘草、冰糖", steps: "乌梅山楂陈皮甘草洗净泡30分钟。\n加水大火烧开转小火煮40分钟。\n加冰糖再煮10分钟，过滤放凉。", minutes: 45, spice: 0 },
+  { name: "柠檬蜂蜜水", category: "饮料", ingredients: "柠檬、蜂蜜、温水", steps: "柠檬切片。\n温水泡柠檬片10分钟。\n放温后加蜂蜜搅匀。", minutes: 5, spice: 0 },
+  { name: "西瓜汁", category: "饮料", ingredients: "西瓜、冰块", steps: "西瓜去皮去籽切块。\n放榨汁机打匀。\n过滤倒杯加冰块。", minutes: 5, spice: 0 },
+  { name: "珍珠奶茶", category: "饮料", ingredients: "红茶、牛奶、木薯珍珠、糖", steps: "珍珠煮透焖10分钟，过凉水。\n红茶泡浓，加牛奶和糖搅匀。\n倒入珍珠。", minutes: 15, spice: 0 },
+  { name: "原味豆浆", category: "饮料", ingredients: "黄豆、水、白糖", steps: "黄豆提前泡8小时。\n加水放豆浆机打成浆。\n过滤煮开，加糖。", minutes: 20, spice: 0 },
 ];
 
 export const RECIPE_LIBRARY: CatalogDish[] = [...CATALOG, ...EXTRA];
