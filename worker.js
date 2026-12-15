@@ -323,7 +323,7 @@ async function handleRegister(request, env) {
 
   if (first && familyId != null) {
     await env.DB.batch([
-      env.DB.prepare("UPDATE dishes SET family_id = ? WHERE family_id = 0").bind(familyId),
+      env.DB.prepare("UPDATE OR IGNORE dishes SET family_id = ? WHERE family_id = 0").bind(familyId),
       env.DB.prepare("UPDATE orders SET family_id = ? WHERE family_id = 0").bind(familyId),
     ]);
   }
@@ -1103,9 +1103,43 @@ const ACTIONS = {
 };
 
 let schema0003Ready = false;
+let dishesUniqueReady = false;
+let dishesUniqueRetryAt = 0;
+
+async function ensureDishesUniqueIndex(env) {
+  if (dishesUniqueReady || Date.now() < dishesUniqueRetryAt) return;
+  try {
+    const have = await env.DB.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_dishes_unique'",
+    ).first();
+    if (have) {
+      dishesUniqueReady = true;
+      return;
+    }
+    const dup = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM (SELECT 1 FROM dishes GROUP BY family_id, name, IFNULL(owner_id, -1), owner HAVING COUNT(*) > 1)",
+    ).first();
+    const dupGroups = Number(dup?.n ?? 0);
+    if (dupGroups > 0) {
+      dishesUniqueRetryAt = Date.now() + 60000;
+      console.warn("dishes unique index skipped, duplicate groups:", dupGroups);
+      return;
+    }
+    await env.DB.prepare(
+      "CREATE UNIQUE INDEX IF NOT EXISTS idx_dishes_unique ON dishes (family_id, name, IFNULL(owner_id, -1), owner)",
+    ).run();
+    dishesUniqueReady = true;
+  } catch (e) {
+    dishesUniqueRetryAt = Date.now() + 60000;
+    console.error("ensureDishesUniqueIndex failed", e);
+  }
+}
 
 async function ensureSchema0003(env) {
-  if (schema0003Ready) return;
+  if (schema0003Ready) {
+    await ensureDishesUniqueIndex(env);
+    return;
+  }
   try {
     const cols = await env.DB.prepare("PRAGMA table_info(order_items)").all();
     const have = new Set((cols.results ?? []).map((r) => r.name));
@@ -1159,6 +1193,7 @@ async function ensureSchema0003(env) {
   } catch (e) {
     console.error("ensureSchema0003 failed", e);
   }
+  await ensureDishesUniqueIndex(env);
 }
 
 const FAMILY_FREE_ACTIONS = new Set(["getState", "createFamily", "joinFamily", "updateMe", "setAiKey"]);
