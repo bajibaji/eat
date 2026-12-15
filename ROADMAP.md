@@ -1,7 +1,7 @@
 # 家庭点餐后续路线：剩余未做的阶段
 
 更新日期：2026年12月15日
-当前基线：v40 菜品分类加甜品和饮料（2026-12-15，许愿 PR #4；v39 帮我配一桌；v38 点菜页做减法改版；v37 菜卡片 64px 横排；v36 许愿只对站长家开放；v35 许愿接上 AI 改代码，本机 eat-wish 技能，线上自动改代码的 wish 工作流已按要求移除）
+当前基线：v41 菜品分类加锅物（2026-12-15，许愿 PR #5；v40 菜品分类加甜品和饮料；v39 帮我配一桌；v38 点菜页做减法改版；v37 菜卡片 64px 横排；v36 许愿只对站长家开放；v35 许愿接上 AI 改代码，本机 eat-wish 技能，线上自动改代码的 wish 工作流已按要求移除）
 
 这份文档记录已经完成的范围、还没做的阶段、优先级和验收要点，方便下次接手时直接继续。
 
@@ -192,6 +192,8 @@
 - 2026-12-15（v39，本轮）：按调研里「一荤一素一汤配一桌」的做法，点菜页 hero 的「随便来一道」（只随机加一道）升级为「帮我配一桌」（用户「弄好了，继续」）。`OrderTab.pickRandom` 改为按分类配：荤菜、素菜、汤各取一道（该分类没有菜就跳过，三类都没有时从全部菜里随机取 2 道），沿用原避重规则（排除点单里已有和今天已点的名字；优先没吃过或 3 天以上没吃的，其次只看没点过的，都不行才全量），每道 `addToCart`，提示「帮你配了一桌：…，已加入点单，不想要哪道点掉它就行」。Hero 按钮文案与 aria-label 改为「帮我配一桌」。`updates.ts` 追加 v39 公告。
 
 - 2026-12-15（v40，本轮，许愿 PR #4）：处理愿望「菜品分类里再加甜品和饮料」。前后端分类枚举加「甜品」「饮料」：`worker.js` 的 `CATEGORIES` 与 AI 提示里 addDish 的分类说明、`client/src/api.ts` 的 `Category`、`client/src/catalog.ts` 的 `CatalogDish.category`、`App.tsx` 的 `CATEGORIES` 与 `CAT_STYLE`；`theme.css` 三处（浅色 / 深色 / 跟随系统深色）补 `--cat-dessert-bg/fg`（粉）与 `--cat-drink-bg/fg`（青蓝）；`dishImages.ts` 的 `ICON_RULES` 与 `dishIcon` 补甜品（🍰）和饮料（🥤）图标；`quickAdd.ts` 的 `guessCategory` 加甜品/饮料关键词识别（饮料要先过 `!MEAT`，避免「可乐鸡翅」误判；甜品在汤/主食之前判断）。`catalog.ts` 的 EXTRA 末尾添 5 道甜品（银耳莲子羹、双皮奶、红糖糍粑、拔丝红薯、芒果西米露）和 5 道饮料（酸梅汤、柠檬蜂蜜水、西瓜汁、珍珠奶茶、原味豆浆），能在想吃推荐里直接「＋ 想吃」。`updates.ts` 追加 v40 公告。
+
+- 2026-12-15（v41，本轮，许愿 PR #5）：处理愿望「分类再加一个锅物」。前后端分类枚举加「锅物」：`worker.js` 的 `CATEGORIES` 与 AI 提示里 addDish 的分类说明、`client/src/api.ts` 的 `Category`、`client/src/catalog.ts` 的 `CatalogDish.category`、`App.tsx` 的 `CATEGORIES` 与 `CAT_STYLE`；`theme.css` 三处补 `--cat-pot-bg/fg`（暖红）；`dishImages.ts` 的 `dishIcon` 补锅物图标（🍲，按名字含「火锅/锅」的规则已能命中）；`quickAdd.ts` 的 `guessCategory` 加锅物关键词（火锅/焖锅/干锅/锅物/部队锅/羊蝎子/锅底）。`catalog.ts` 的 EXTRA 末尾添五道锅物：筒骨火锅、三汁焖锅、中式豆乳火锅、韩式部队锅、羊蝎子火锅（含食材与做法）。`updates.ts` 追加 v41 公告。
 
 ## 建议的下一轮顺序
 

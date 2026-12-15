@@ -71,6 +71,8 @@ export function dishIcon(name: string, category?: string): string {
       return "🍰";
     case "饮料":
       return "🥤";
+    case "锅物":
+      return "🍲";
     default:
       return "🍽";
   }

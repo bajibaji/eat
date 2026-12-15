@@ -1,6 +1,6 @@
 export type CatalogDish = {
   name: string;
-  category: "荤菜" | "素菜" | "汤" | "主食" | "凉菜" | "甜品" | "饮料";
+  category: "荤菜" | "素菜" | "汤" | "主食" | "凉菜" | "甜品" | "饮料" | "锅物";
   ingredients: string;
   steps: string;
   minutes: number;
@@ -123,6 +123,11 @@ const EXTRA: CatalogDish[] = [
   { name: "西瓜汁", category: "饮料", ingredients: "西瓜、冰块", steps: "西瓜去皮去籽切块。\n放榨汁机打匀。\n过滤倒杯加冰块。", minutes: 5, spice: 0 },
   { name: "珍珠奶茶", category: "饮料", ingredients: "红茶、牛奶、木薯珍珠、糖", steps: "珍珠煮透焖10分钟，过凉水。\n红茶泡浓，加牛奶和糖搅匀。\n倒入珍珠。", minutes: 15, spice: 0 },
   { name: "原味豆浆", category: "饮料", ingredients: "黄豆、水、白糖", steps: "黄豆提前泡8小时。\n加水放豆浆机打成浆。\n过滤煮开，加糖。", minutes: 20, spice: 0 },
+  { name: "筒骨火锅", category: "锅物", ingredients: "猪筒骨、玉米、白萝卜、豆腐、青菜、姜、葱", steps: "筒骨冷水下锅焯水洗净。\n加姜葱和足量水，大火烧开转小火炖90分钟到汤色奶白。\n玉米萝卜切块下锅煮10分钟，再涮豆腐青菜。", minutes: 120, spice: 0, aliases: ["骨头火锅", "筒骨汤锅"] },
+  { name: "三汁焖锅", category: "锅物", ingredients: "鸡翅、红薯、土豆、洋葱、青椒、蚝油、番茄酱、黄豆酱、糖", steps: "鸡翅划刀，加生抽料酒腌20分钟。\n锅底刷油铺红薯土豆洋葱，码上鸡翅，盖盖小火焖12分钟。\n蚝油番茄酱黄豆酱加糖调成三汁，浇上翻拌再焖5分钟。", minutes: 50, spice: 0, aliases: ["黄记煌三汁焖锅"] },
+  { name: "中式豆乳火锅", category: "锅物", ingredients: "无糖豆浆、豆腐、娃娃菜、金针菇、香菇、虾滑、葱花", steps: "豆浆加水烧开，放香菇煮出香味。\n下豆腐、娃娃菜、金针菇煮5分钟。\n挤入虾滑煮到浮起，撒葱花。", minutes: 25, spice: 0, aliases: ["豆乳火锅", "豆浆火锅"] },
+  { name: "韩式部队锅", category: "锅物", ingredients: "午餐肉、香肠、年糕、泡面、泡菜、豆腐、芝士片、韩式辣酱、生抽", steps: "锅底铺泡菜和韩式辣酱，加生抽调匀。\n码上午餐肉香肠年糕豆腐，加水到八分满。\n大火煮开下泡面煮3分钟，盖芝士片化开。", minutes: 25, spice: 2, aliases: ["部队锅", "部队火锅"] },
+  { name: "羊蝎子火锅", category: "锅物", ingredients: "羊蝎子、白萝卜、洋葱、姜、八角、桂皮、干辣椒、豆瓣酱", steps: "羊蝎子冷水下锅焯水。\n姜蒜八角桂皮干辣椒爆香，下豆瓣酱炒出红油，加羊蝎子和热水炖90分钟。\n下洋葱白萝卜再炖15分钟，连锅上桌涮菜。", minutes: 100, spice: 2, aliases: ["羊蝎子", "羊蝎子锅"] },
 ];
 
 export const RECIPE_LIBRARY: CatalogDish[] = [...CATALOG, ...EXTRA];
