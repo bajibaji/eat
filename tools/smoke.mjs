@@ -123,6 +123,44 @@ const unowned = await owner.action("addDish", {
 });
 check("addDish 未署名", unowned.data?.id > 0, unowned);
 
+const dupDish = await owner.action("addDish", {
+  name: `测试番茄牛腩${stamp}`,
+  category: "荤菜",
+  ingredients: "",
+  steps: "",
+  minutes: 0,
+  spice: -1,
+  ownerId,
+});
+check("同人同名菜重复添加返回 409", dupDish.status === 409, dupDish);
+
+const raceDish = {
+  name: `测试并发菜${stamp}`,
+  category: "素菜",
+  ingredients: "",
+  steps: "",
+  minutes: 0,
+  spice: -1,
+  ownerId,
+};
+const raceResults = await Promise.all([
+  owner.action("addDish", raceDish),
+  owner.action("addDish", raceDish),
+]);
+check("同人同名菜并发添加只成功一道", raceResults.filter((r) => r.status === 200).length === 1 && raceResults.filter((r) => r.status === 409).length === 1, raceResults);
+
+const dupDishRename = await owner.action("updateDish", {
+  id: unowned.data?.id,
+  name: `测试番茄牛腩${stamp}`,
+  category: "荤菜",
+  ingredients: "",
+  steps: "",
+  minutes: 0,
+  spice: -1,
+  ownerId,
+});
+check("改名撞上同人已有菜返回 409", dupDishRename.status === 409, dupDishRename);
+
 const withDish = await owner.action("getState");
 const dishRow = withDish.data?.dishes?.find((d) => d.id === added.data?.id);
 check("getState 能看到新菜且归属站长", Boolean(dishRow) && dishRow.ownerId === ownerId && dishRow.owner === "佳哥", dishRow);
@@ -226,18 +264,36 @@ check("阶段四：改回自己原来的名字可以", sameRename.data?.ok === t
 
 const memberState = await member.action("getState");
 check("成员看到同一份菜谱", memberState.data?.dishes?.some((d) => d.id === added.data?.id), null);
+check("阶段四：收藏是每人自己的，家人收藏不串到我这里", memberState.data?.dishes?.find((d) => d.id === added.data?.id)?.favorite === false, memberState.data?.dishes?.find((d) => d.id === added.data?.id));
+const memberFav = await member.action("toggleFavorite", { id: added.data?.id, favorite: true });
+const memberFavState = await member.action("getState");
+check("阶段四：我收藏后我这里显示收藏", memberFav.data?.ok === true && memberFavState.data?.dishes?.find((d) => d.id === added.data?.id)?.favorite === true, memberFav);
+const ownerUnfav = await owner.action("toggleFavorite", { id: added.data?.id, favorite: false });
+const memberAfterOwnerUnfav = await member.action("getState");
+check("阶段四：家人取消收藏不影响我的收藏", ownerUnfav.data?.ok === true && memberAfterOwnerUnfav.data?.dishes?.find((d) => d.id === added.data?.id)?.favorite === true, ownerUnfav);
 
-const wish = await owner.action("addWish", { name: `冒烟想吃菜${stamp}`, category: "荤菜", note: "" });
+const wish = await owner.action("addWish", { name: `冒烟想吃菜${stamp}`, category: "荤菜", note: "少辣，周末吃" });
 check("addWish 返回 id", wish.data?.id > 0 && wish.data?.existed === false, wish);
 const wishDup = await owner.action("addWish", { name: `冒烟想吃菜${stamp}`, category: "荤菜", note: "" });
 check("重复许愿返回 existed", wishDup.data?.existed === true && wishDup.data?.id === wish.data?.id, wishDup);
+const wishRace = await Promise.all([
+  owner.action("addWish", { name: `冒烟并发想吃${stamp}`, category: "素菜", note: "" }),
+  member.action("addWish", { name: `冒烟并发想吃${stamp}`, category: "素菜", note: "" }),
+]);
+check("并发许愿同名只建一条", wishRace.filter((r) => r.data?.existed === false).length === 1 && wishRace[0].data?.id === wishRace[1].data?.id, wishRace);
+const wishRaceCleanup = await owner.action("deleteWish", { id: wishRace[0].data?.id });
+check("并发许愿清理", wishRaceCleanup.data?.ok === true, wishRaceCleanup);
 const withWish = await member.action("getState");
-check("成员能看到想吃清单", withWish.data?.wishes?.some((w) => w.id === wish.data?.id), withWish.data?.wishes);
+check("成员能看到想吃清单和备注", withWish.data?.wishes?.some((w) => w.id === wish.data?.id && w.note === "少辣，周末吃"), withWish.data?.wishes);
 const claimed = await member.action("claimWish", { id: wish.data?.id });
 check("成员认领愿望（我会做）", claimed.data?.dishId > 0 && claimed.data?.existed === false, claimed);
 const afterClaim = await member.action("getState");
 const claimedDish = afterClaim.data?.dishes?.find((d) => d.id === claimed.data?.dishId);
 check("认领后菜进认领人菜谱且愿望消失", claimedDish?.owner === "卷哥" && claimedDish?.ownerId === memberId && !afterClaim.data?.wishes?.some((w) => w.id === wish.data?.id), claimedDish);
+check("认领记录留在最近认领", afterClaim.data?.wishHistory?.some((w) => w.id === wish.data?.id && w.claimedBy === "卷哥" && w.createdBy === "佳哥"), afterClaim.data?.wishHistory);
+const wishAgain = await owner.action("addWish", { name: `冒烟想吃菜${stamp}`, category: "荤菜", note: "" });
+check("认领过的菜可再次许愿", wishAgain.data?.existed === false && wishAgain.data?.id !== wish.data?.id, wishAgain);
+await owner.action("deleteWish", { id: wishAgain.data?.id });
 
 const memberOrder = await member.action("placeOrder", {
   mealDate: new Date().toISOString().slice(0, 10),
@@ -352,6 +408,13 @@ const renamedMember = afterRename.data?.members?.find((m) => m.id === ownerId);
 check("改名后菜谱署名跟着变", renamedDish?.owner === "佳哥2", renamedDish);
 check("改名后点单署名跟着变", renamedOrder?.orderedBy === "佳哥2", renamedOrder);
 check("改名后成员列表跟着变", renamedMember?.name === "佳哥2", renamedMember);
+const tasteSave = await owner.action("updateMe", { name: "佳哥2", tasteNote: "不吃香菜，花生过敏" });
+check("保存口味忌口", tasteSave.data?.ok === true, tasteSave);
+const tasteState = await member.action("getState");
+check("家人能看到口味忌口", tasteState.data?.members?.find((m) => m.id === ownerId)?.tasteNote === "不吃香菜，花生过敏", tasteState.data?.members);
+const tasteClear = await owner.action("updateMe", { name: "佳哥2", tasteNote: "" });
+const tasteCleared = await owner.action("getState");
+check("清空口味忌口", tasteClear.data?.ok === true && tasteCleared.data?.user?.tasteNote === "", tasteCleared.data?.user);
 
 const memberCannotRemove = await member.action("removeMember", { memberId: ownerId });
 check("非家庭主不能移出成员", memberCannotRemove.status === 403, memberCannotRemove);
@@ -367,10 +430,24 @@ const oldCodeNowBad = await new Client().post("/api/register", {
 });
 check("旧家庭码失效", oldCodeNowBad.status === 400, oldCodeNowBad);
 
+const memberDish = await member.action("addDish", { name: `冒烟成员菜${stamp}`, category: "荤菜", ingredients: "鸡蛋", steps: "炒。", minutes: 5, spice: 0, ownerId: memberId, owner: "卷哥" });
+const memberDishOrder = await owner.action("placeOrder", { mealDate: "2026-12-16", meal: "晚餐", note: "", items: [{ dishId: memberDish.data?.id, dishName: `冒烟成员菜${stamp}`, qty: 1, note: "" }] });
 const removed = await owner.action("removeMember", { memberId });
 check("家庭主移出成员", removed.data?.ok === true, removed);
 const removedMe = await member.me();
 check("被移出成员的会话失效", removedMe.status === 401, removedMe);
+const afterRemoveState = await owner.action("getState");
+const keptDish = afterRemoveState.data?.dishes?.find((d) => d.id === memberDish.data?.id);
+check("阶段四：成员移出后菜谱保留署名", keptDish?.owner === "卷哥" && keptDish?.ownerId === memberId, keptDish);
+const releasedItem = afterRemoveState.data?.orders?.find((o) => o.id === memberDishOrder.data?.id)?.items?.[0];
+check("阶段四：成员移出后待做转等接手", releasedItem?.declined === true && !releasedItem?.cook, releasedItem);
+const reorderKept = await owner.action("placeOrder", { mealDate: "2026-12-16", meal: "晚餐", note: "", items: [{ dishId: memberDish.data?.id, dishName: `冒烟成员菜${stamp}`, qty: 1, note: "" }] });
+const reorderState = await owner.action("getState");
+const reorderItem = reorderState.data?.orders?.find((o) => o.id === reorderKept.data?.id)?.items?.[0];
+check("阶段四：再点已离开成员的菜直接等接手", reorderItem?.declined === true, reorderItem);
+await owner.action("deleteOrder", { id: memberDishOrder.data?.id });
+await owner.action("deleteOrder", { id: reorderKept.data?.id });
+
 
 const removedLogin = new Client();
 const relog = await removedLogin.post("/api/login", { username: memberName, password: "secret456" });
@@ -381,6 +458,30 @@ const removedState = await removedLogin.action("getState");
 check("无家庭也能 getState（空数据）", removedState.status === 200 && removedState.data?.dishes?.length === 0, removedState);
 const blocked = await removedLogin.action("addDish", { name: "偷加", category: "荤菜", minutes: 5, spice: 0 });
 check("无家庭不能加菜", blocked.status === 400, blocked);
+const legacyForm = new FormData();
+legacyForm.append("file", new Blob([buf], { type: "image/jpeg" }), "legacy.jpg");
+const legacyUp = await (await removedLogin.fetch("/api/upload", { method: "POST", body: legacyForm })).json();
+check("无家庭上传得到无归属图片地址", typeof legacyUp.url === "string" && legacyUp.url.startsWith("/api/img/"), legacyUp);
+if (typeof legacyUp.url === "string") {
+  const unreferenced = await owner.fetch(legacyUp.url);
+  check("阶段四：无归属图片未被本家庭菜谱引用时取不到", unreferenced.status === 404, { status: unreferenced.status });
+  const legacyDish = await owner.action("addDish", {
+    name: `测试旧图菜${stamp}`,
+    category: "素菜",
+    ingredients: "白菜",
+    steps: "炒。",
+    minutes: 5,
+    spice: 0,
+    ownerId,
+    image: legacyUp.url,
+  });
+  check("旧图收进本家庭菜谱", legacyDish.data?.id > 0, legacyDish);
+  const referenced = await owner.fetch(legacyUp.url);
+  check("阶段四：无归属图片被本家庭菜谱引用后能取回", referenced.ok, { status: referenced.status });
+  const legacyCross = await other.fetch(legacyUp.url);
+  check("阶段四：无归属图片别的家庭仍取不到", legacyCross.status === 404, { status: legacyCross.status });
+  await owner.action("deleteDish", { id: legacyDish.data?.id });
+}
 const ownerTakeName = await owner.action("updateMe", { name: "卷哥" });
 check("成员移出后家庭主可改用该称呼", ownerTakeName.data?.ok === true, ownerTakeName);
 const dupRejoin = await removedLogin.action("joinFamily", { code: regen.data?.inviteCode });
@@ -389,6 +490,54 @@ const ownerNameBack = await owner.action("updateMe", { name: "佳哥2" });
 check("家庭主改回原称呼", ownerNameBack.data?.ok === true, ownerNameBack);
 const rejoin = await removedLogin.action("joinFamily", { code: regen.data?.inviteCode });
 check("新码重新加入家庭", rejoin.data?.ok === true, rejoin);
+
+const legacyDish = await owner.action("addDish", {
+  name: `测试历史菜${stamp}`,
+  category: "素菜",
+  ingredients: "青菜",
+  steps: "炒。",
+  minutes: 5,
+  spice: 0,
+  ownerId,
+});
+const legacyOrder = await owner.action("placeOrder", {
+  mealDate: new Date().toISOString().slice(0, 10),
+  meal: "晚餐",
+  note: "",
+  items: [{ dishId: legacyDish.data?.id, dishName: `测试历史菜${stamp}`, qty: 1, note: "", newDish: null }],
+});
+await owner.action("deleteDish", { id: legacyDish.data?.id });
+const legacyState = await owner.action("getState");
+const legacyItem = legacyState.data?.orders?.find((o) => o.id === legacyOrder.data?.id)?.items?.[0];
+const collected = await owner.action("addDishes", {
+  dishes: [{ name: `测试历史菜${stamp}`, category: "素菜", ingredients: "青菜", steps: "炒。", minutes: 5, spice: 0 }],
+  ownerId,
+  fromOrderItems: [{ itemId: legacyItem?.id, name: `测试历史菜${stamp}` }],
+});
+check("历史菜收进菜谱并回填旧订单", collected.data?.added?.length === 1 && collected.data?.linked === 1, collected);
+const afterCollect = await owner.action("getState");
+const collectedDish = afterCollect.data?.dishes?.find((d) => d.name === `测试历史菜${stamp}`);
+const collectedItem = afterCollect.data?.orders?.find((o) => o.id === legacyOrder.data?.id)?.items?.[0];
+check("旧订单关联到新菜谱且署名收菜人", collectedItem?.dishId === collectedDish?.id && collectedItem?.ownerId === ownerId, collectedItem);
+await owner.action("deleteOrder", { id: legacyOrder.data?.id });
+await owner.action("deleteDish", { id: collectedDish?.id });
+
+const mergeKeep = await owner.action("addDish", { name: `测试合并留${stamp}`, category: "素菜", ingredients: "", steps: "", minutes: 0, spice: -1, ownerId });
+const mergeDrop = await owner.action("addDish", { name: `测试合并去${stamp}`, category: "素菜", ingredients: "番茄、鸡蛋", steps: "先炒蛋。", minutes: 8, spice: 1, ownerId });
+const mergeOrder = await owner.action("placeOrder", { mealDate: new Date().toISOString().slice(0, 10), meal: "晚餐", note: "", items: [{ dishId: mergeDrop.data?.id, dishName: `测试合并去${stamp}`, qty: 1, note: "" }] });
+await owner.action("toggleFavorite", { id: mergeDrop.data?.id, favorite: true });
+const merged = await owner.action("mergeDish", { keepId: mergeKeep.data?.id, dropId: mergeDrop.data?.id });
+check("阶段四：历史重复菜合并成功", merged.data?.ok === true, merged);
+const afterMerge = await owner.action("getState");
+const mergedKeepDish = afterMerge.data?.dishes?.find((d) => d.id === mergeKeep.data?.id);
+const mergedItem = afterMerge.data?.orders?.find((o) => o.id === mergeOrder.data?.id)?.items?.[0];
+check("合并补齐做法收藏且点单改指保留菜", mergedKeepDish?.ingredients === "番茄、鸡蛋" && mergedKeepDish?.steps === "先炒蛋。" && mergedKeepDish?.favorite === true && mergedItem?.dishId === mergeKeep.data?.id && !afterMerge.data?.dishes?.some((d) => d.id === mergeDrop.data?.id), { mergedKeepDish, mergedItem });
+const mergeOtherOwner = await owner.action("addDish", { name: `测试合并异主${stamp}`, category: "素菜", ingredients: "", steps: "", minutes: 0, spice: -1, ownerId: null });
+const mergeRefused = await owner.action("mergeDish", { keepId: mergeKeep.data?.id, dropId: mergeOtherOwner.data?.id });
+check("阶段四：不同人的菜不能合并 409", mergeRefused.status === 409, mergeRefused);
+await owner.action("deleteOrder", { id: mergeOrder.data?.id });
+await owner.action("deleteDish", { id: mergeKeep.data?.id });
+await owner.action("deleteDish", { id: mergeOtherOwner.data?.id });
 
 const logout = await other.fetch("/api/logout", { method: "POST" });
 check("登出成功", logout.status === 200 && other.cookie === "", { cookie: other.cookie });

@@ -600,6 +600,35 @@ function Main({ session }: { session: Session }) {
   };
   const cartCount = cart.reduce((n, c) => n + c.qty, 0);
   const cartMinutes = cart.reduce((n, c) => n + (c.minutes ?? 0) * c.qty, 0);
+  const cartCooks = useMemo(() => {
+    const byCook = new Map<string, number>();
+    let waiting = 0;
+    for (const c of cart) {
+      const dish = (data?.dishes ?? []).find((d) => d.id === c.dishId);
+      const cook = dish
+        ? members.find((m) =>
+            dish.ownerId != null ? m.id === dish.ownerId : dish.owner !== "" && m.name === dish.owner,
+          )
+        : undefined;
+      if (cook) byCook.set(cook.name, (byCook.get(cook.name) ?? 0) + c.qty);
+      else waiting += c.qty;
+    }
+    const parts = [...byCook.entries()].map(
+      ([name, n]) => `${name === myName ? "你" : name}做 ${n} 道`,
+    );
+    if (waiting > 0) parts.push(`等接手 ${waiting} 道`);
+    return parts.join(" · ");
+  }, [cart, data, members, myName]);
+  const cartOwnerLabel = (c: CartItem) => {
+    const dish = (data?.dishes ?? []).find((d) => d.id === c.dishId);
+    const cook = dish
+      ? members.find((m) =>
+          dish.ownerId != null ? m.id === dish.ownerId : dish.owner !== "" && m.name === dish.owner,
+        )
+      : undefined;
+    if (!cook) return "还没分人，等接手";
+    return cook.name === myName ? "你的拿手菜" : `${cook.name}的拿手菜`;
+  };
 
   return (
     <div className="relative mx-auto min-h-dvh w-full max-w-[430px] bg-cream text-ink shadow-[0_0_0_1px_var(--line),0_0_64px_rgba(30,16,54,0.22)]">
@@ -900,7 +929,10 @@ function Main({ session }: { session: Session }) {
                   transition={{ type: "spring", stiffness: 360, damping: 30 }}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-lg font-extrabold">{c.name}</span>
+                    <span className="min-w-0">
+                      <span className="block truncate text-lg font-extrabold">{c.name}</span>
+                      <span className="block text-sm font-semibold text-dim">{cartOwnerLabel(c)}</span>
+                    </span>
                     <Stepper qty={c.qty} name={c.name} onChange={(q) => setQty(c.key, q)} />
                   </div>
                   <input
@@ -917,6 +949,16 @@ function Main({ session }: { session: Session }) {
           </ul>
           {cart.length === 0 && <p className="py-4 text-center text-dim">还没点菜。</p>}
 
+          {cart.length > 0 && cartCooks && (
+            <p className="rounded-2xl bg-soft px-4 py-3 text-sm font-semibold leading-relaxed">
+              这顿谁做：{cartCooks}
+            </p>
+          )}
+          {members.some((m) => m.tasteNote) && (
+            <p className="rounded-2xl bg-soft px-4 py-3 text-sm font-semibold leading-relaxed">
+              家人口味提醒：{members.filter((m) => m.tasteNote).map((m) => `${m.name} ${m.tasteNote}`).join("；")}
+            </p>
+          )}
           <input
             name="order-note"
             maxLength={200}
@@ -1530,6 +1572,7 @@ function MeSheet({
   onLogout: () => void | Promise<void>;
 }) {
   const [nameDraft, setNameDraft] = useState(me.name);
+  const [tasteDraft, setTasteDraft] = useState(me.tasteNote ?? "");
   const [keyDraft, setKeyDraft] = useState("");
   const [savingKey, setSavingKey] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState<number | null>(null);
@@ -1540,13 +1583,14 @@ function MeSheet({
   useEffect(() => {
     if (!open) return;
     setNameDraft(me.name);
+    setTasteDraft(me.tasteNote ?? "");
     setKeyDraft("");
     setSavingKey(false);
     setConfirmRemove(null);
     setConfirmRegen(false);
     setConfirmLeave(false);
     setConfirmLogout(false);
-  }, [open, me.name]);
+  }, [open, me.name, me.tasteNote]);
 
   const run = async (fn: () => Promise<unknown>, okMsg: string) => {
     try {
@@ -1632,6 +1676,24 @@ function MeSheet({
             </Btn>
           </div>
           <p className="mt-1.5 text-sm font-medium text-dim">改名字后，你名下的菜谱和点单也跟着改。</p>
+          <div className="mt-4 flex gap-2">
+            <input
+              aria-label="我的口味和忌口"
+              value={tasteDraft}
+              onChange={(e) => setTasteDraft(e.target.value)}
+              maxLength={60}
+              placeholder="口味/忌口：不吃香菜、花生过敏、少辣"
+              className={`${inputCls} min-w-0 flex-1`}
+            />
+            <Btn
+              disabled={tasteDraft.trim() === (me.tasteNote ?? "")}
+              onClick={() => void run(() => api.updateMe({ name: me.name, tasteNote: tasteDraft.trim() }), "口味忌口存好了，家人点菜时能看到。")}
+              className="shrink-0 px-5 py-3"
+            >
+              保存
+            </Btn>
+          </div>
+          <p className="mt-1.5 text-sm font-medium text-dim">写清不吃啥、过敏啥，家人下单前会看到提醒。清空保存就是没有忌口。</p>
         </section>
 
         {family && (
@@ -1689,7 +1751,10 @@ function MeSheet({
                   <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-soft text-base font-extrabold text-tomato">
                     {m.name.slice(0, 1)}
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-base font-bold">{m.name}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-base font-bold">{m.name}</span>
+                    {m.tasteNote && <span className="block truncate text-sm font-medium text-dim">{m.tasteNote}</span>}
+                  </span>
                   {roleTag(m)}
                   {family.isOwner && !m.isMe && (
                     confirmRemove === m.id ? (
@@ -2023,14 +2088,34 @@ function OrderTab({
 }) {
   const [query, setQuery] = useState("");
   const [cat, setCat] = useState<"全部" | "收藏" | Category>("全部");
+  const [orderSpice, setOrderSpice] = useState<"全部" | "不辣或微辣" | "中辣以上">("全部");
+  const [orderQuick, setOrderQuick] = useState<"全部" | "30分钟内" | "超过30分钟">("全部");
+  const [orderRecent, setOrderRecent] = useState<"全部" | "近7天吃过" | "7天没吃过">("全部");
+  const [orderOften, setOrderOften] = useState<"全部" | "常点的" | "不常点的">("全部");
+  const [orderTried, setOrderTried] = useState<"全部" | "点过的" | "还没被点过">("全部");
+  const [orderPhoto, setOrderPhoto] = useState<"全部" | "有照片" | "没照片">("全部");
+  const [orderSteps, setOrderSteps] = useState<"全部" | "有做法" | "没写做法">("全部");
+  const [orderIngredients, setOrderIngredients] = useState<"全部" | "有食材" | "没写食材">("全部");
+  const [orderFavorite, setOrderFavorite] = useState<"全部" | "我收藏的" | "没收藏">("全部");
+  const [orderMinutes, setOrderMinutes] = useState<"全部" | "有用时" | "没写用时">("全部");
+  const [orderSpiceMarked, setOrderSpiceMarked] = useState<"全部" | "标了辣度" | "没标辣度">("全部");
+  const [orderComplete, setOrderComplete] = useState<"全部" | "信息齐了" | "还缺信息">("全部");
   const [ownerFilter, setOwnerFilter] = useState("all");
   const [freeName, setFreeName] = useState("");
+  const [freeNote, setFreeNote] = useState("");
+  const [wishQuery, setWishQuery] = useState("");
+  const [wishWho, setWishWho] = useState("全部");
+  const [wishCat, setWishCat] = useState("全部");
+  const [wishReady, setWishReady] = useState("全部");
+  const [wishWait, setWishWait] = useState("全部");
+  const [wishNote, setWishNote] = useState("全部");
+  const [recBatch, setRecBatch] = useState(0);
   const [openKey, setOpenKey] = useState<string | null>(null);
   const reduce = useReducedMotion();
   const queryClient = useQueryClient();
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["state"] });
   const addWish = useMutation({
-    mutationFn: (w: { name: string; category: Category }) => api.addWish(w),
+    mutationFn: (w: { name: string; category: Category; note?: string }) => api.addWish(w),
     onSuccess: (r, w) =>
       setNotice(r.existed ? `「${w.name}」已经在想吃清单里了。` : `已加入想吃清单：${w.name}，等家人认领。`),
     onError: (e) => setNotice(e instanceof Error ? e.message : "没加上，再试一次。"),
@@ -2064,15 +2149,63 @@ function OrderTab({
 
   const homeKeys = new Set(data.dishes.map((d) => dishKey(d.name)));
   const wishKeys = new Set(data.wishes.map((w) => dishKey(w.name)));
-  const match = (name: string, category: string, ingredients: string) =>
+  const matchSpice = (spice: number) =>
+    orderSpice === "全部" || (orderSpice === "不辣或微辣" ? spice >= 0 && spice <= 1 : spice >= 2);
+  const matchQuick = (minutes: number) =>
+    orderQuick === "全部" || (orderQuick === "30分钟内" ? minutes > 0 && minutes <= 30 : minutes > 30);
+  const lastEatenAtOrder = new Map<string, string>();
+  for (const o of data.orders) {
+    if (o.status !== "开饭了") continue;
+    for (const i of o.items) {
+      const k = i.dishId != null ? `id-${i.dishId}` : `name-${i.dishName}`;
+      if (!lastEatenAtOrder.has(k) || o.mealDate > lastEatenAtOrder.get(k)!) lastEatenAtOrder.set(k, o.mealDate);
+    }
+  }
+  const eatenRecentlyOrder = (d: Dish) => {
+    const last = lastEatenAtOrder.get(`id-${d.id}`) ?? lastEatenAtOrder.get(`name-${d.name}`);
+    if (!last) return false;
+    const days = Math.round((Date.parse(dateStr(new Date())) - Date.parse(last)) / 86400000);
+    return days >= 0 && days <= 6;
+  };
+  const match = (name: string, category: string, ingredients: string, spice: number, minutes: number) =>
     (cat === "全部" || category === cat) &&
+    matchSpice(spice) &&
+    matchQuick(minutes) &&
     (query.trim() === "" || name.includes(query.trim()) || ingredients.includes(query.trim()));
 
   const home = data.dishes.filter(
-    (d) => (cat !== "收藏" || d.favorite) && match(d.name, d.category, d.ingredients),
+    (d) =>
+      (cat !== "收藏" || d.favorite) &&
+      (orderRecent === "全部" || (orderRecent === "近7天吃过" ? eatenRecentlyOrder(d) : !eatenRecentlyOrder(d))) &&
+      (orderOften === "全部" || (orderOften === "常点的" ? d.timesOrdered >= 2 : d.timesOrdered < 2)) &&
+      (orderTried === "全部" || (orderTried === "点过的" ? d.timesOrdered > 0 : d.timesOrdered === 0)) &&
+      (orderPhoto === "全部" || (orderPhoto === "有照片" ? d.image.trim() !== "" : d.image.trim() === "")) &&
+      (orderSteps === "全部" || (orderSteps === "有做法" ? d.steps.trim() !== "" : d.steps.trim() === "")) &&
+      (orderIngredients === "全部" || (orderIngredients === "有食材" ? d.ingredients.trim() !== "" : d.ingredients.trim() === "")) &&
+      (orderFavorite === "全部" || (orderFavorite === "我收藏的" ? d.favorite : !d.favorite)) &&
+      (orderMinutes === "全部" || (orderMinutes === "有用时" ? d.minutes > 0 : d.minutes <= 0)) &&
+      (orderSpiceMarked === "全部" || (orderSpiceMarked === "标了辣度" ? d.spice >= 0 : d.spice < 0)) &&
+      (orderComplete === "全部" ||
+        (orderComplete === "信息齐了"
+          ? d.steps.trim() !== "" && d.ingredients.trim() !== "" && d.minutes > 0 && d.spice >= 0
+          : d.steps.trim() === "" || d.ingredients.trim() === "" || d.minutes <= 0 || d.spice < 0)) &&
+      match(d.name, d.category, d.ingredients, d.spice, d.minutes),
   );
   const recommended = CATALOG.filter(
-    (c) => !homeKeys.has(dishKey(c.name)) && cat !== "收藏" && match(c.name, c.category, c.ingredients),
+    (c) =>
+      !homeKeys.has(dishKey(c.name)) &&
+      cat !== "收藏" &&
+      orderRecent !== "近7天吃过" &&
+      orderOften !== "常点的" &&
+      orderTried !== "点过的" &&
+      orderPhoto !== "有照片" &&
+      orderSteps !== "有做法" &&
+      orderIngredients !== "有食材" &&
+      orderFavorite !== "我收藏的" &&
+      orderMinutes !== "有用时" &&
+      orderSpiceMarked !== "标了辣度" &&
+      orderComplete !== "信息齐了" &&
+      match(c.name, c.category, c.ingredients, c.spice, c.minutes),
   );
   const q = query.trim();
   const hitQuery = (c: CatalogDish) =>
@@ -2081,13 +2214,15 @@ function OrderTab({
     c.ingredients.includes(q) ||
     (c.aliases ?? []).some((a) => a.includes(q));
   const extraHits =
-    cat === "收藏" || (q === "" && cat === "全部")
+    cat === "收藏" || orderRecent === "近7天吃过" || orderOften === "常点的" || orderTried === "点过的" || orderPhoto === "有照片" || orderSteps === "有做法" || orderIngredients === "有食材" || orderFavorite === "我收藏的" || orderMinutes === "有用时" || orderSpiceMarked === "标了辣度" || orderComplete === "信息齐了" || (q === "" && cat === "全部")
       ? []
       : RECIPE_LIBRARY.filter(
           (c) =>
             !homeKeys.has(dishKey(c.name)) &&
             !CATALOG_NAMES.has(c.name) &&
             (cat === "全部" || c.category === cat) &&
+            matchSpice(c.spice) &&
+            matchQuick(c.minutes) &&
             hitQuery(c),
         );
   const discovered = [
@@ -2099,16 +2234,95 @@ function OrderTab({
     : cat !== "全部" && cat !== "收藏"
       ? `更多${cat}`
       : "家常推荐";
+  const recPaged =
+    q === "" && cat === "全部" && orderSpice === "全部" && orderQuick === "全部" && orderRecent === "全部" && orderOften === "全部" && orderTried === "全部" && orderPhoto === "全部" && orderSteps === "全部" && orderIngredients === "全部" && orderFavorite === "全部" && orderMinutes === "全部" && orderSpiceMarked === "全部" && orderComplete === "全部" && discovered.length > 6;
+  const recStart = recPaged ? (recBatch * 6) % discovered.length : 0;
+  const shownDiscovered = recPaged
+    ? [...discovered.slice(recStart), ...discovered.slice(0, recStart)].slice(0, 6)
+    : discovered;
   const fullGroups = groupByOwner(data.dishes, members);
   const ownerOptions = ["all", ...fullGroups.map((g) => g.key)];
   const ownerLabels: Record<string, string> = {
-    all: "全部",
+    all: `全部·${data.dishes.length}道`,
     ...Object.fromEntries(
-      fullGroups.map((g) => [g.key, g.key === "rest" ? "还没分人" : g.title.replace(/的菜谱$/, "")]),
+      fullGroups.map((g) => [
+        g.key,
+        `${g.key === "rest" ? "还没分人" : g.title.replace(/的菜谱$/, "")}·${g.list.length}道`,
+      ]),
     ),
   };
   const ownerValue = ownerOptions.includes(ownerFilter) ? ownerFilter : "all";
   const groups = groupByOwner(home, members).filter((g) => ownerValue === "all" || g.key === ownerValue);
+  const scopedDishes = groupByOwner(data.dishes, members)
+    .filter((g) => ownerValue === "all" || g.key === ownerValue)
+    .flatMap((g) => g.list);
+  const catLabel = (c: string) => {
+    const n =
+      c === "全部"
+        ? scopedDishes.length
+        : c === "收藏"
+          ? scopedDishes.filter((d) => d.favorite).length
+          : scopedDishes.filter((d) => d.category === c).length;
+    return `${c}·${n}道`;
+  };
+  const spiceBase = scopedDishes.filter(
+    (d) => (cat !== "收藏" || d.favorite) && (cat === "全部" || cat === "收藏" || d.category === cat),
+  );
+  const mildCount = spiceBase.filter((d) => d.spice >= 0 && d.spice <= 1).length;
+  const hotCount = spiceBase.filter((d) => d.spice >= 2).length;
+  const quickBase = spiceBase.filter((d) => matchSpice(d.spice));
+  const orderQuickCount = quickBase.filter((d) => d.minutes > 0 && d.minutes <= 30).length;
+  const orderSlowCount = quickBase.filter((d) => d.minutes > 30).length;
+  const recentBase = quickBase.filter((d) => matchQuick(d.minutes));
+  const orderRecentCount = recentBase.filter(eatenRecentlyOrder).length;
+  const orderNotRecentCount = recentBase.length - orderRecentCount;
+  const oftenBase = recentBase.filter(
+    (d) => orderRecent === "全部" || (orderRecent === "近7天吃过" ? eatenRecentlyOrder(d) : !eatenRecentlyOrder(d)),
+  );
+  const orderOftenCount = oftenBase.filter((d) => d.timesOrdered >= 2).length;
+  const orderSeldomCount = oftenBase.length - orderOftenCount;
+  const triedBase = oftenBase.filter(
+    (d) => orderOften === "全部" || (orderOften === "常点的" ? d.timesOrdered >= 2 : d.timesOrdered < 2),
+  );
+  const orderTriedCount = triedBase.filter((d) => d.timesOrdered > 0).length;
+  const orderUntriedCount = triedBase.length - orderTriedCount;
+  const photoBase = triedBase.filter(
+    (d) => orderTried === "全部" || (orderTried === "点过的" ? d.timesOrdered > 0 : d.timesOrdered === 0),
+  );
+  const orderPhotoCount = photoBase.filter((d) => d.image.trim() !== "").length;
+  const orderNoPhotoCount = photoBase.length - orderPhotoCount;
+  const stepsBase = photoBase.filter(
+    (d) => orderPhoto === "全部" || (orderPhoto === "有照片" ? d.image.trim() !== "" : d.image.trim() === ""),
+  );
+  const orderStepsCount = stepsBase.filter((d) => d.steps.trim() !== "").length;
+  const orderNoStepsCount = stepsBase.length - orderStepsCount;
+  const ingredientsBase = stepsBase.filter(
+    (d) => orderSteps === "全部" || (orderSteps === "有做法" ? d.steps.trim() !== "" : d.steps.trim() === ""),
+  );
+  const orderIngredientsCount = ingredientsBase.filter((d) => d.ingredients.trim() !== "").length;
+  const orderNoIngredientsCount = ingredientsBase.length - orderIngredientsCount;
+  const favoriteBase = ingredientsBase.filter(
+    (d) => orderIngredients === "全部" || (orderIngredients === "有食材" ? d.ingredients.trim() !== "" : d.ingredients.trim() === ""),
+  );
+  const orderFavoriteCount = favoriteBase.filter((d) => d.favorite).length;
+  const orderNotFavoriteCount = favoriteBase.length - orderFavoriteCount;
+  const minutesBase = favoriteBase.filter(
+    (d) => orderFavorite === "全部" || (orderFavorite === "我收藏的" ? d.favorite : !d.favorite),
+  );
+  const orderMinutesCount = minutesBase.filter((d) => d.minutes > 0).length;
+  const orderNoMinutesCount = minutesBase.length - orderMinutesCount;
+  const spiceMarkedBase = minutesBase.filter(
+    (d) => orderMinutes === "全部" || (orderMinutes === "有用时" ? d.minutes > 0 : d.minutes <= 0),
+  );
+  const orderSpiceMarkedCount = spiceMarkedBase.filter((d) => d.spice >= 0).length;
+  const orderNoSpiceMarkedCount = spiceMarkedBase.length - orderSpiceMarkedCount;
+  const completeBase = spiceMarkedBase.filter(
+    (d) => orderSpiceMarked === "全部" || (orderSpiceMarked === "标了辣度" ? d.spice >= 0 : d.spice < 0),
+  );
+  const orderCompleteCount = completeBase.filter(
+    (d) => d.steps.trim() !== "" && d.ingredients.trim() !== "" && d.minutes > 0 && d.spice >= 0,
+  ).length;
+  const orderIncompleteCount = completeBase.length - orderCompleteCount;
   const todayPending = pending.filter((o) => o.mealDate === dateStr(new Date()));
   const shortResponse = (i: Order["items"][number]) => {
     const isMine = i.ownerId === me.id || (i.ownerId == null && i.owner !== "" && i.owner === me.name);
@@ -2118,17 +2332,51 @@ function OrderTab({
     return "等家人来做";
   };
 
+  const lastEaten = new Map<string, string>();
+  for (const o of data.orders) {
+    if (o.status === "已取消") continue;
+    for (const i of o.items) {
+      const k = i.dishId != null ? `id-${i.dishId}` : `name-${i.dishName}`;
+      if (!lastEaten.has(k) || o.mealDate > lastEaten.get(k)!) lastEaten.set(k, o.mealDate);
+    }
+  }
+  const eatenLabel = (d: Dish) => {
+    const last = lastEaten.get(`id-${d.id}`) ?? lastEaten.get(`name-${d.name}`);
+    if (!last) return "";
+    const days = Math.round((Date.parse(dateStr(new Date())) - Date.parse(last)) / 86400000);
+    if (days < 0 || days > 6) return "";
+    if (days === 0) return "今天点过";
+    if (days === 1) return "昨天吃过";
+    return `${days}天前吃过`;
+  };
   const pickRandom = () => {
-    const pool: Omit<CartItem, "qty" | "note">[] = data.dishes.map((d) => ({
+    const all: Omit<CartItem, "qty" | "note">[] = data.dishes.map((d) => ({
       key: `dish-${d.id}`,
       dishId: d.id,
       name: d.name,
       minutes: d.minutes,
     }));
+    const taken = new Set([
+      ...cart.map((c) => c.name),
+      ...todayPending.flatMap((o) => o.items.map((i) => i.dishName)),
+    ]);
+    const fresh = all.filter((d) => !taken.has(d.name));
+    const notRecent = fresh.filter((d) => {
+      const dish = data.dishes.find((x) => x.id === d.dishId);
+      const label = dish ? eatenLabel(dish) : "";
+      return label === "" || label.endsWith("天前吃过") && parseInt(label) > 3;
+    });
+    const pool = notRecent.length > 0 ? notRecent : fresh.length > 0 ? fresh : all;
     const pick = pool[Math.floor(Math.random() * pool.length)];
     if (pick) {
       addToCart(pick);
-      setNotice(`随便来一道：${pick.name}，已加入点单。`);
+      setNotice(
+        notRecent.length > 0
+          ? `随便来一道：${pick.name}，已加入点单（避开了今天已点和近3天吃过的）。`
+          : fresh.length > 0
+            ? `随便来一道：${pick.name}，已加入点单（避开了今天已点和点单里有的）。`
+          : `随便来一道：${pick.name}，已加入点单（家里菜今天都点过了）。`,
+      );
     } else {
       setNotice("家里菜谱还是空的，先让会做的人加几道菜。");
     }
@@ -2151,8 +2399,9 @@ function OrderTab({
       setNotice(`「${d.name}」已经在想吃清单里了。`);
       return;
     }
-    addWish.mutate({ name: d.name, category: d.category });
+    addWish.mutate({ name: d.name, category: d.category, note: freeNote.trim() });
     setFreeName("");
+    setFreeNote("");
   };
 
   return (
@@ -2250,6 +2499,7 @@ function OrderTab({
           layoutId="cat-pill"
           options={["全部", "收藏", ...CATEGORIES]}
           value={cat}
+          labelOf={catLabel}
           onChange={(v) => setCat(v as "全部" | "收藏" | Category)}
           className="no-scrollbar mt-3 flex-nowrap overflow-x-auto"
         />
@@ -2261,6 +2511,162 @@ function OrderTab({
             value={ownerValue}
             onChange={setOwnerFilter}
             labelOf={(v) => ownerLabels[v] ?? v}
+            className="no-scrollbar mt-2 flex-nowrap overflow-x-auto"
+          />
+        )}
+        {mildCount > 0 && hotCount > 0 && (
+          <PillGroup
+            label="点菜按辣不辣看"
+            layoutId="order-spice-pill"
+            options={["全部", "不辣或微辣", "中辣以上"]}
+            value={orderSpice}
+            labelOf={(v) =>
+              `${v}·${v === "全部" ? spiceBase.length : v === "不辣或微辣" ? mildCount : hotCount}道`
+            }
+            onChange={(v) => setOrderSpice(v as "全部" | "不辣或微辣" | "中辣以上")}
+            className="no-scrollbar mt-2 flex-nowrap overflow-x-auto"
+          />
+        )}
+        {((orderQuickCount > 0 && orderSlowCount > 0) || orderQuick !== "全部") && (
+          <PillGroup
+            label="点菜按做起来快不快看"
+            layoutId="order-quick-pill"
+            options={["全部", "30分钟内", "超过30分钟"]}
+            value={orderQuick}
+            labelOf={(v) =>
+              `${v}·${v === "全部" ? quickBase.length : v === "30分钟内" ? orderQuickCount : orderSlowCount}道`
+            }
+            onChange={(v) => setOrderQuick(v as "全部" | "30分钟内" | "超过30分钟")}
+            className="no-scrollbar mt-2 flex-nowrap overflow-x-auto"
+          />
+        )}
+        {((orderRecentCount > 0 && orderNotRecentCount > 0) || orderRecent !== "全部") && (
+          <PillGroup
+            label="点菜按近7天吃没吃过看"
+            layoutId="order-recent-pill"
+            options={["全部", "近7天吃过", "7天没吃过"]}
+            value={orderRecent}
+            labelOf={(v) =>
+              `${v}·${v === "全部" ? recentBase.length : v === "近7天吃过" ? orderRecentCount : orderNotRecentCount}道`
+            }
+            onChange={(v) => setOrderRecent(v as "全部" | "近7天吃过" | "7天没吃过")}
+            className="no-scrollbar mt-2 flex-nowrap overflow-x-auto"
+          />
+        )}
+        {((orderOftenCount > 0 && orderSeldomCount > 0) || orderOften !== "全部") && (
+          <PillGroup
+            label="点菜按点得常不常看"
+            layoutId="order-often-pill"
+            options={["全部", "常点的", "不常点的"]}
+            value={orderOften}
+            labelOf={(v) =>
+              `${v}·${v === "全部" ? oftenBase.length : v === "常点的" ? orderOftenCount : orderSeldomCount}道`
+            }
+            onChange={(v) => setOrderOften(v as "全部" | "常点的" | "不常点的")}
+            className="no-scrollbar mt-2 flex-nowrap overflow-x-auto"
+          />
+        )}
+        {((orderTriedCount > 0 && orderUntriedCount > 0) || orderTried !== "全部") && (
+          <PillGroup
+            label="点菜按有没有被点过看"
+            layoutId="order-tried-pill"
+            options={["全部", "点过的", "还没被点过"]}
+            value={orderTried}
+            labelOf={(v) =>
+              `${v}·${v === "全部" ? triedBase.length : v === "点过的" ? orderTriedCount : orderUntriedCount}道`
+            }
+            onChange={(v) => setOrderTried(v as "全部" | "点过的" | "还没被点过")}
+            className="no-scrollbar mt-2 flex-nowrap overflow-x-auto"
+          />
+        )}
+        {((orderPhotoCount > 0 && orderNoPhotoCount > 0) || orderPhoto !== "全部") && (
+          <PillGroup
+            label="点菜按有没有自家照片看"
+            layoutId="order-photo-pill"
+            options={["全部", "有照片", "没照片"]}
+            value={orderPhoto}
+            labelOf={(v) =>
+              `${v}·${v === "全部" ? photoBase.length : v === "有照片" ? orderPhotoCount : orderNoPhotoCount}道`
+            }
+            onChange={(v) => setOrderPhoto(v as "全部" | "有照片" | "没照片")}
+            className="no-scrollbar mt-2 flex-nowrap overflow-x-auto"
+          />
+        )}
+        {((orderStepsCount > 0 && orderNoStepsCount > 0) || orderSteps !== "全部") && (
+          <PillGroup
+            label="点菜按有没有做法看"
+            layoutId="order-steps-pill"
+            options={["全部", "有做法", "没写做法"]}
+            value={orderSteps}
+            labelOf={(v) =>
+              `${v}·${v === "全部" ? stepsBase.length : v === "有做法" ? orderStepsCount : orderNoStepsCount}道`
+            }
+            onChange={(v) => setOrderSteps(v as "全部" | "有做法" | "没写做法")}
+            className="no-scrollbar mt-2 flex-nowrap overflow-x-auto"
+          />
+        )}
+        {((orderIngredientsCount > 0 && orderNoIngredientsCount > 0) || orderIngredients !== "全部") && (
+          <PillGroup
+            label="点菜按有没有食材看"
+            layoutId="order-ingredients-pill"
+            options={["全部", "有食材", "没写食材"]}
+            value={orderIngredients}
+            labelOf={(v) =>
+              `${v}·${v === "全部" ? ingredientsBase.length : v === "有食材" ? orderIngredientsCount : orderNoIngredientsCount}道`
+            }
+            onChange={(v) => setOrderIngredients(v as "全部" | "有食材" | "没写食材")}
+            className="no-scrollbar mt-2 flex-nowrap overflow-x-auto"
+          />
+        )}
+        {((orderFavoriteCount > 0 && orderNotFavoriteCount > 0) || orderFavorite !== "全部") && (
+          <PillGroup
+            label="点菜按我有没有收藏看"
+            layoutId="order-favorite-pill"
+            options={["全部", "我收藏的", "没收藏"]}
+            value={orderFavorite}
+            labelOf={(v) =>
+              `${v}·${v === "全部" ? favoriteBase.length : v === "我收藏的" ? orderFavoriteCount : orderNotFavoriteCount}道`
+            }
+            onChange={(v) => setOrderFavorite(v as "全部" | "我收藏的" | "没收藏")}
+            className="no-scrollbar mt-2 flex-nowrap overflow-x-auto"
+          />
+        )}
+        {((orderMinutesCount > 0 && orderNoMinutesCount > 0) || orderMinutes !== "全部") && (
+          <PillGroup
+            label="点菜按有没有写用时看"
+            layoutId="order-minutes-pill"
+            options={["全部", "有用时", "没写用时"]}
+            value={orderMinutes}
+            labelOf={(v) =>
+              `${v}·${v === "全部" ? minutesBase.length : v === "有用时" ? orderMinutesCount : orderNoMinutesCount}道`
+            }
+            onChange={(v) => setOrderMinutes(v as "全部" | "有用时" | "没写用时")}
+            className="no-scrollbar mt-2 flex-nowrap overflow-x-auto"
+          />
+        )}
+        {((orderSpiceMarkedCount > 0 && orderNoSpiceMarkedCount > 0) || orderSpiceMarked !== "全部") && (
+          <PillGroup
+            label="点菜按有没有标辣度看"
+            layoutId="order-spice-marked-pill"
+            options={["全部", "标了辣度", "没标辣度"]}
+            value={orderSpiceMarked}
+            labelOf={(v) =>
+              `${v}·${v === "全部" ? spiceMarkedBase.length : v === "标了辣度" ? orderSpiceMarkedCount : orderNoSpiceMarkedCount}道`
+            }
+            onChange={(v) => setOrderSpiceMarked(v as "全部" | "标了辣度" | "没标辣度")}
+            className="no-scrollbar mt-2 flex-nowrap overflow-x-auto"
+          />
+        )}
+        {((orderCompleteCount > 0 && orderIncompleteCount > 0) || orderComplete !== "全部") && (
+          <PillGroup
+            label="点菜按信息齐不齐看"
+            layoutId="order-complete-pill"
+            options={["全部", "信息齐了", "还缺信息"]}
+            value={orderComplete}
+            labelOf={(v) =>
+              `${v}·${v === "全部" ? completeBase.length : v === "信息齐了" ? orderCompleteCount : orderIncompleteCount}道`
+            }
+            onChange={(v) => setOrderComplete(v as "全部" | "信息齐了" | "还缺信息")}
             className="no-scrollbar mt-2 flex-nowrap overflow-x-auto"
           />
         )}
@@ -2285,6 +2691,7 @@ function OrderTab({
                     image={dishImage(d.image, d.name)}
                     extraMeta={[
                       g.key === "rest" && d.owner ? `${d.owner}的` : "",
+                      eatenLabel(d),
                       d.timesOrdered > 0 ? `点过${d.timesOrdered}次` : "",
                       d.favorite ? "收藏" : "",
                     ]
@@ -2303,11 +2710,59 @@ function OrderTab({
         </Fragment>
       ))}
 
+      {groups.length === 0 &&
+        (query.trim() !== "" ||
+          cat !== "全部" ||
+          ownerValue !== "all" ||
+          orderSpice !== "全部" ||
+          orderQuick !== "全部" ||
+          orderRecent !== "全部" ||
+          orderOften !== "全部" ||
+          orderTried !== "全部" ||
+          orderPhoto !== "全部" ||
+          orderSteps !== "全部" ||
+          orderIngredients !== "全部" ||
+          orderFavorite !== "全部" ||
+          orderMinutes !== "全部" ||
+          orderSpiceMarked !== "全部" ||
+          orderComplete !== "全部") && (
+        <div className="mt-8 text-center">
+          <p className="text-lg font-medium text-dim">按现在的筛选，家里还没有能点的拿手菜。</p>
+          <Btn
+            variant="soft"
+            ariaLabel="清空点菜筛选，看全部拿手菜"
+            onClick={() => {
+              setQuery("");
+              setCat("全部");
+              setOrderSpice("全部");
+              setOrderQuick("全部");
+              setOrderRecent("全部");
+              setOrderOften("全部");
+              setOrderTried("全部");
+              setOrderPhoto("全部");
+              setOrderSteps("全部");
+              setOrderIngredients("全部");
+              setOrderFavorite("全部");
+              setOrderMinutes("全部");
+              setOrderSpiceMarked("全部");
+              setOrderComplete("全部");
+              setOwnerFilter("all");
+            }}
+            className="mt-3 min-h-11 px-5 py-2.5 text-sm"
+          >
+            {data.dishes.length > 0 ? `清空筛选，看全部${data.dishes.length}道` : "清空筛选"}
+          </Btn>
+          {discovered.length === 0 && (
+            <p className="mt-3 text-sm font-medium text-dim">也可以在下面写进想吃清单，等家人认领。</p>
+          )}
+        </div>
+      )}
+
       {discovered.length > 0 && (
         <>
           <SectionHead title={discoveryTitle} sub="想吃就加心愿，等家人认领" />
           <ul className="mt-4 space-y-2.5">
-            {discovered.map(({ c, key }) => {
+            {shownDiscovered.map(({ c, key }) => {
               const wished = wishKeys.has(dishKey(c.name));
               const img = dishImage(undefined, c.name);
               return (
@@ -2350,10 +2805,20 @@ function OrderTab({
               );
             })}
           </ul>
+          {recPaged && (
+            <Btn
+              variant="soft"
+              ariaLabel="家常推荐换一批"
+              onClick={() => setRecBatch((b) => b + 1)}
+              className="mt-3 min-h-11 w-full px-4 py-2.5 text-sm"
+            >
+              换一批（共{discovered.length}道还没人会做）
+            </Btn>
+          )}
         </>
       )}
 
-      {home.length === 0 && discovered.length === 0 && (
+      {home.length === 0 && discovered.length === 0 && query.trim() === "" && cat === "全部" && ownerValue === "all" && (
         <p className="py-12 text-center text-lg font-medium text-dim">没找到这道菜，可以在下面写进想吃清单。</p>
       )}
 
@@ -2363,6 +2828,22 @@ function OrderTab({
           <p className="mt-1 text-sm font-medium leading-relaxed text-dim">
             家里还没人会做的菜写在这里；会做的家人点「我会做」，就进他的拿手菜。
           </p>
+          {data.wishes.length > 0 && (
+            <p className="mt-2 text-sm font-bold leading-relaxed">
+              {(() => {
+                const byWho = new Map<string, number>();
+                let oldest = 0;
+                for (const w of data.wishes) {
+                  const who = w.createdBy || "家人";
+                  byWho.set(who, (byWho.get(who) ?? 0) + 1);
+                  const days = Math.floor((Date.now() - new Date(w.createdAt).getTime()) / 86400000);
+                  if (Number.isFinite(days) && days > oldest) oldest = days;
+                }
+                const whoText = [...byWho.entries()].map(([who, n]) => `${who === me.name ? "你" : who}想吃${n}道`).join("、");
+                return `${data.wishes.length}道等认领 · ${whoText}${oldest >= 1 ? ` · 最久等了${oldest}天` : ""}`;
+              })()}
+            </p>
+          )}
           <div className="mt-3 flex gap-2">
             <input
               aria-label="想吃的菜名"
@@ -2381,26 +2862,190 @@ function OrderTab({
               加进清单
             </Btn>
           </div>
+          <input
+            aria-label="想吃备注"
+            placeholder="备注可不写，如：少辣、周末吃"
+            value={freeNote}
+            maxLength={60}
+            onChange={(e) => setFreeNote(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                submitWish();
+              }
+            }}
+            className={`${inputCls} mt-2 w-full`}
+          />
+          {data.wishes.length > 3 && (
+            <input
+              aria-label="搜想吃清单"
+              placeholder="搜菜名、备注或谁想吃"
+              value={wishQuery}
+              onChange={(e) => setWishQuery(e.target.value)}
+              className={`${inputCls} mt-3 w-full`}
+            />
+          )}
+          {[...new Set(data.wishes.map((w) => w.createdBy).filter(Boolean))].length > 1 && (
+            <div className="mt-3">
+              <PillGroup
+                label="看谁想吃的"
+                layoutId="wish-who-pill"
+                options={["全部", ...[...new Set(data.wishes.map((w) => w.createdBy).filter(Boolean))]]}
+                value={wishWho}
+                labelOf={(opt) =>
+                  `${opt === me.name ? "你" : opt} ${opt === "全部" ? data.wishes.length : data.wishes.filter((w) => w.createdBy === opt).length}道`
+                }
+                onChange={setWishWho}
+              />
+            </div>
+          )}
+          {[...new Set(data.wishes.map((w) => w.category).filter(Boolean))].length > 1 && (
+            <div className="mt-3">
+              <PillGroup
+                label="看哪类想吃的"
+                layoutId="wish-cat-pill"
+                options={["全部", ...[...new Set(data.wishes.map((w) => w.category).filter(Boolean))]]}
+                value={wishCat}
+                labelOf={(opt) =>
+                  `${opt} ${opt === "全部" ? data.wishes.length : data.wishes.filter((w) => w.category === opt).length}道`
+                }
+                onChange={setWishCat}
+              />
+            </div>
+          )}
+          {data.wishes.some((w) => data.dishes.some((d) => dishKey(d.name) === dishKey(w.name))) &&
+            data.wishes.some((w) => !data.dishes.some((d) => dishKey(d.name) === dishKey(w.name))) && (
+            <div className="mt-3">
+              <PillGroup
+                label="看想吃的有没有人会做"
+                layoutId="wish-ready-pill"
+                options={["全部", "已有人会做", "还没人会做"]}
+                value={wishReady}
+                labelOf={(opt) =>
+                  `${opt} ${
+                    opt === "全部"
+                      ? data.wishes.length
+                      : data.wishes.filter(
+                          (w) =>
+                            data.dishes.some((d) => dishKey(d.name) === dishKey(w.name)) ===
+                            (opt === "已有人会做"),
+                        ).length
+                  }道`
+                }
+                onChange={setWishReady}
+              />
+            </div>
+          )}
+          {data.wishes.some((w) => Math.floor((Date.now() - new Date(w.createdAt).getTime()) / 86400000) >= 1) &&
+            data.wishes.some((w) => Math.floor((Date.now() - new Date(w.createdAt).getTime()) / 86400000) < 1) && (
+            <div className="mt-3">
+              <PillGroup
+                label="看想吃的等了多久"
+                layoutId="wish-wait-pill"
+                options={["全部", "等了1天以上", "今天刚想吃"]}
+                value={wishWait}
+                labelOf={(opt) =>
+                  `${opt} ${
+                    opt === "全部"
+                      ? data.wishes.length
+                      : data.wishes.filter(
+                          (w) =>
+                            Math.floor((Date.now() - new Date(w.createdAt).getTime()) / 86400000) >= 1 ===
+                            (opt === "等了1天以上"),
+                        ).length
+                  }道`
+                }
+                onChange={setWishWait}
+              />
+            </div>
+          )}
+          {data.wishes.some((w) => (w.note ?? "").trim() !== "") &&
+            data.wishes.some((w) => (w.note ?? "").trim() === "") && (
+            <div className="mt-3">
+              <PillGroup
+                label="看想吃的有没备注"
+                layoutId="wish-note-pill"
+                options={["全部", "有备注", "没备注"]}
+                value={wishNote}
+                labelOf={(opt) =>
+                  `${opt} ${
+                    opt === "全部"
+                      ? data.wishes.length
+                      : data.wishes.filter((w) => ((w.note ?? "").trim() !== "") === (opt === "有备注")).length
+                  }道`
+                }
+                onChange={setWishNote}
+              />
+            </div>
+          )}
           {data.wishes.length > 0 ? (
+            <>
             <ul aria-label="想吃清单" className="mt-4 space-y-2">
-              {data.wishes.map((w) => (
+              {data.wishes
+                .filter((w) => wishWho === "全部" || w.createdBy === wishWho)
+                .filter((w) => wishCat === "全部" || w.category === wishCat)
+                .filter(
+                  (w) =>
+                    wishReady === "全部" ||
+                    data.dishes.some((d) => dishKey(d.name) === dishKey(w.name)) ===
+                      (wishReady === "已有人会做"),
+                )
+                .filter(
+                  (w) =>
+                    wishWait === "全部" ||
+                    Math.floor((Date.now() - new Date(w.createdAt).getTime()) / 86400000) >= 1 ===
+                      (wishWait === "等了1天以上"),
+                )
+                .filter(
+                  (w) =>
+                    wishNote === "全部" ||
+                    ((w.note ?? "").trim() !== "") === (wishNote === "有备注"),
+                )
+                .filter((w) => {
+                  const q = wishQuery.trim();
+                  return !q || [w.name, w.category, w.createdBy, w.note].some((s) => s?.includes(q));
+                })
+                .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+                .map((w) => {
+                  const days = Math.floor((Date.now() - new Date(w.createdAt).getTime()) / 86400000);
+                  const waited = Number.isFinite(days) && days >= 1 ? ` · 等了${days}天` : "";
+                  const known = data.dishes.find((d) => dishKey(d.name) === dishKey(w.name));
+                  const inCart = known ? qtyOf(`dish-${known.id}`) : 0;
+                  return (
                 <li key={w.id} className="flex items-center gap-2 rounded-2xl bg-soft px-3 py-2.5">
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-base font-bold">{w.name}</span>
                     <span className="block truncate text-xs font-medium text-dim">
                       {w.category}
                       {w.createdBy ? ` · ${w.createdBy}想吃` : ""}
+                      {known ? ` · ${known.owner ? `${known.owner === me.name ? "你" : known.owner}会做` : "家里已有，还没分人"}` : ""}
+                      {w.note ? ` · ${w.note}` : ""}
+                      {waited}
                     </span>
                   </span>
-                  <Btn
-                    variant="outline"
-                    ariaLabel={`我会做${w.name}，收进我的拿手菜`}
-                    disabled={claimWish.isPending}
-                    onClick={() => claimWish.mutate(w)}
-                    className="min-h-11 shrink-0 px-3.5 py-2 text-sm"
-                  >
-                    我会做
-                  </Btn>
+                  {known ? (
+                    <Btn
+                      variant="outline"
+                      ariaLabel={`点这道${w.name}`}
+                      onClick={() => {
+                        addToCart({ key: `dish-${known.id}`, dishId: known.id, name: known.name, minutes: known.minutes });
+                        setNotice(`已加入点单：${known.name}${known.owner ? `，等${known.owner}回应` : "，等家人接手"}。`);
+                      }}
+                      className="min-h-11 shrink-0 px-3.5 py-2 text-sm"
+                    >
+                      {inCart > 0 ? `已有${inCart}份，再加` : "点这道"}
+                    </Btn>
+                  ) : (
+                    <Btn
+                      variant="outline"
+                      ariaLabel={`我会做${w.name}，收进我的拿手菜`}
+                      disabled={claimWish.isPending}
+                      onClick={() => claimWish.mutate(w)}
+                      className="min-h-11 shrink-0 px-3.5 py-2 text-sm"
+                    >
+                      我会做
+                    </Btn>
+                  )}
                   <button
                     type="button"
                     aria-label={`删掉愿望${w.name}`}
@@ -2410,10 +3055,90 @@ function OrderTab({
                     ×
                   </button>
                 </li>
-              ))}
+                  );
+                })}
             </ul>
+            {(wishQuery.trim() || wishWho !== "全部" || wishCat !== "全部" || wishReady !== "全部" || wishWait !== "全部" || wishNote !== "全部") &&
+              data.wishes
+                .filter((w) => wishWho === "全部" || w.createdBy === wishWho)
+                .filter((w) => wishCat === "全部" || w.category === wishCat)
+                .filter(
+                  (w) =>
+                    wishReady === "全部" ||
+                    data.dishes.some((d) => dishKey(d.name) === dishKey(w.name)) ===
+                      (wishReady === "已有人会做"),
+                )
+                .filter(
+                  (w) =>
+                    wishWait === "全部" ||
+                    Math.floor((Date.now() - new Date(w.createdAt).getTime()) / 86400000) >= 1 ===
+                      (wishWait === "等了1天以上"),
+                )
+                .filter(
+                  (w) =>
+                    wishNote === "全部" ||
+                    ((w.note ?? "").trim() !== "") === (wishNote === "有备注"),
+                )
+                .filter((w) => {
+                  const q = wishQuery.trim();
+                  return !q || [w.name, w.category, w.createdBy, w.note].some((s) => s?.includes(q));
+                }).length === 0 && (
+                <p className="mt-3 text-sm font-medium text-dim">
+                  {wishQuery.trim() ? `没找到和「${wishQuery.trim()}」有关的想吃菜。` : "这样筛暂时没有想吃的菜。"}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWishQuery("");
+                      setWishWho("全部");
+                      setWishCat("全部");
+                      setWishReady("全部");
+                      setWishWait("全部");
+                      setWishNote("全部");
+                    }}
+                    className="ml-2 min-h-11 cursor-pointer font-bold text-ink underline"
+                  >
+                    看全部{data.wishes.length}道
+                  </button>
+                </p>
+              )}
+            </>
           ) : (
             <p className="mt-4 text-sm font-medium text-dim">还没有想吃的，先许个愿吧。</p>
+          )}
+          {(data.wishHistory?.length ?? 0) > 0 && (
+            <div className="mt-5">
+              <h3 className="text-sm font-extrabold text-dim">最近认领</h3>
+              <ul aria-label="最近认领" className="mt-2 space-y-1.5">
+                {data.wishHistory!.slice(0, 5).map((w) => {
+                  const dish =
+                    data.dishes.find((d) => d.name === w.name && d.owner === w.claimedBy) ??
+                    data.dishes.find((d) => d.name === w.name);
+                  const inCart = dish ? qtyOf(`dish-${dish.id}`) : 0;
+                  return (
+                    <li key={w.id} className="flex items-center gap-2 text-sm font-medium text-dim">
+                      <span className="min-w-0 flex-1 truncate">
+                        {w.name}
+                        {w.createdBy ? ` · ${w.createdBy}想吃` : ""}
+                        {w.claimedBy ? `，${w.claimedBy}会做` : ""}
+                      </span>
+                      {dish && (
+                        <Btn
+                          variant="outline"
+                          ariaLabel={`点这道${w.name}`}
+                          onClick={() => {
+                            addToCart({ key: `dish-${dish.id}`, dishId: dish.id, name: dish.name, minutes: dish.minutes });
+                            setNotice(`已加入点单：${dish.name}${dish.owner ? `，等${dish.owner}回应` : ""}。`);
+                          }}
+                          className="min-h-11 shrink-0 px-3.5 py-2 text-sm"
+                        >
+                          {inCart > 0 ? `点单里已有${inCart}份，再加` : "点这道"}
+                        </Btn>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
           )}
         </div>
       </Reveal>
@@ -2467,8 +3192,22 @@ function PendingTab({
   });
   const [openItem, setOpenItem] = useState<number | null>(null);
   const [openShop, setOpenShop] = useState<number | null>(null);
+  const [openMergedShop, setOpenMergedShop] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState<number | null>(null);
   const [relatedOnly, setRelatedOnly] = useState(false);
+  const [pendingQuery, setPendingQuery] = useState("");
+  const [pendingStatus, setPendingStatus] = useState("全部状态");
+  const [pendingWho, setPendingWho] = useState("全部");
+  const [pendingCook, setPendingCook] = useState("全部");
+  const [pendingNote, setPendingNote] = useState("全部");
+  const [pendingWhen, setPendingWhen] = useState("全部");
+  const [pendingSize, setPendingSize] = useState("全部");
+  const [pendingHands, setPendingHands] = useState("全部");
+  const [pendingMeal, setPendingMeal] = useState("全部");
+  const [pendingShop, setPendingShop] = useState("全部");
+  const [pendingReply, setPendingReply] = useState("全部");
+  const [pendingProgress, setPendingProgress] = useState("全部");
+  const [pendingDeclined, setPendingDeclined] = useState("全部");
 
   const isOwner = (it: Order["items"][number]) =>
     it.ownerId === me.id || (it.ownerId == null && it.owner !== "" && it.owner === me.name);
@@ -2489,7 +3228,77 @@ function PendingTab({
     if (it.owner) return `${prefix}${isOwner(it) ? "等你回应" : `等${it.owner}回应，也可直接接手`}`;
     return "等家人来做";
   };
-  const visibleOrders = relatedOnly ? orders.filter((o) => o.items.some(related)) : orders;
+  const relatedOrders = orders.filter((o) => o.items.some(related));
+  const scopedOrders = relatedOnly ? relatedOrders : orders;
+  const pendingCookNames = [...new Set(scopedOrders.flatMap((o) => o.items.map((i) => i.cook || (!i.declined ? i.owner : ""))).filter(Boolean))];
+  const hasHandover = scopedOrders.some((o) => o.items.some((i) => !i.cook && (i.declined || !i.owner)));
+  const handsOf = (o: Order) => new Set(o.items.map((i) => i.cook || (!i.declined ? i.owner : "")).filter(Boolean)).size;
+  const shopStateOf = (o: Order) => {
+    const ings = new Set(o.items.flatMap((i) => splitIngredients(i.ingredients)));
+    if (ings.size === 0) return "";
+    return [...ings].every((ing) => o.checkedIngredients.includes(ing)) ? "食材买齐了" : "还没买齐";
+  };
+  const replyStateOf = (o: Order) => (o.items.every((i) => i.cook) ? "都安排好了" : "还有菜没人做");
+  const progressStateOf = (o: Order) => (o.items.some((i) => i.done) ? "有菜做完了" : "还没开做");
+  const declinedStateOf = (o: Order) => (o.items.some((i) => i.declined && !i.cook) ? "有人做不了" : "没人说做不了");
+  const visibleOrders = scopedOrders.filter((o) => {
+    if (pendingStatus !== "全部状态" && o.status !== pendingStatus) return false;
+    if (pendingWho !== "全部" && o.orderedBy !== pendingWho) return false;
+    if (pendingCook === "等接手" && !o.items.some((i) => !i.cook && (i.declined || !i.owner))) return false;
+    if (pendingCook !== "全部" && pendingCook !== "等接手" && !o.items.some((i) => (i.cook || (!i.declined ? i.owner : "")) === pendingCook)) return false;
+    if (pendingWhen !== "全部" && (o.mealDate <= dateStr(new Date())) !== (pendingWhen === "今天及以前")) return false;
+    if (pendingSize !== "全部" && (o.items.length <= 1) !== (pendingSize === "就一道")) return false;
+    if (pendingHands !== "全部" && (handsOf(o) <= 1) !== (pendingHands === "一个人做")) return false;
+    if (pendingMeal !== "全部" && o.meal !== pendingMeal) return false;
+    if (pendingShop !== "全部" && shopStateOf(o) !== pendingShop) return false;
+    if (pendingReply !== "全部" && replyStateOf(o) !== pendingReply) return false;
+    if (pendingProgress !== "全部" && progressStateOf(o) !== pendingProgress) return false;
+    if (pendingDeclined !== "全部" && declinedStateOf(o) !== pendingDeclined) return false;
+    if (pendingNote !== "全部" && ((o.note ?? "").trim() !== "" || o.items.some((i) => (i.note ?? "").trim() !== "")) !== (pendingNote === "有备注")) return false;
+    const q = pendingQuery.trim();
+    return !q || [o.orderedBy, o.meal, o.note, ...o.items.flatMap((i) => [i.dishName, i.cook, i.owner])].some((x) => x?.includes(q));
+  });
+  const pendingCooks = new Map<string, number>();
+  for (const o of visibleOrders) {
+    for (const it of o.items) {
+      if (it.done) continue;
+      const who = it.cook ? (isCook(it) ? "你" : it.cook) : !it.declined && it.owner ? (isOwner(it) ? "你" : it.owner) : "等接手";
+      pendingCooks.set(who, (pendingCooks.get(who) ?? 0) + 1);
+    }
+  }
+  const mergedShop = new Map<string, { count: number; orderIds: number[]; checkedOrders: number }>();
+  for (const o of orders) {
+    const inOrder = new Set<string>();
+    for (const it of o.items) {
+      for (const ing of splitIngredients(it.ingredients)) {
+        const entry = mergedShop.get(ing) ?? { count: 0, orderIds: [], checkedOrders: 0 };
+        entry.count += 1;
+        if (!inOrder.has(ing)) {
+          entry.orderIds.push(o.id);
+          if (o.checkedIngredients.includes(ing)) entry.checkedOrders += 1;
+          inOrder.add(ing);
+        }
+        mergedShop.set(ing, entry);
+      }
+    }
+  }
+  const mergedBought = [...mergedShop.values()].filter((e) => e.checkedOrders === e.orderIds.length).length;
+  const copyShop = async (title: string, lines: string[]) => {
+    if (lines.length === 0) return;
+    const text = [title, ...lines.map((line) => `- ${line}`)].join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      setNotice(`还没买的${lines.length}样复制好了，发给家人照着买。`);
+    } catch {
+      setNotice(text);
+    }
+  };
+  const toggleMerged = useMutation({
+    mutationFn: (args: { ingredient: string; orderIds: number[]; checked: boolean }) =>
+      Promise.all(args.orderIds.map((orderId) => api.toggleIngredient({ orderId, ingredient: args.ingredient, checked: args.checked }))),
+    onError: fail,
+    onSettled: invalidate,
+  });
 
   if (orders.length === 0) {
     return (
@@ -2523,7 +3332,7 @@ function PendingTab({
           <SplitText text="等着下锅" />
         </h2>
         <span className="text-sm font-medium text-dim">
-          {relatedOnly ? visibleOrders.length : orders.length} 单
+          {visibleOrders.length} 单
         </span>
       </div>
       <div className="mt-3">
@@ -2532,16 +3341,326 @@ function PendingTab({
           layoutId="pending-scope-pill"
           options={["全部", "和我相关"]}
           value={relatedOnly ? "和我相关" : "全部"}
+          labelOf={(opt) => (opt === "全部" ? `全部 ${orders.length}单` : `和我相关 ${relatedOrders.length}单`)}
           onChange={(v) => setRelatedOnly(v === "和我相关")}
         />
       </div>
+      {orders.length > 1 && (
+        <div className="mt-3">
+          <PillGroup
+            label="看待做的状态"
+            layoutId="pending-status-pill"
+            options={["全部状态", "待做", "做着呢"]}
+            value={pendingStatus}
+            labelOf={(opt) => `${opt} ${opt === "全部状态" ? scopedOrders.length : scopedOrders.filter((o) => o.status === opt).length}单`}
+            onChange={setPendingStatus}
+          />
+        </div>
+      )}
+      {[...new Set(scopedOrders.map((o) => o.orderedBy).filter(Boolean))].length > 1 && (
+        <div className="mt-3">
+          <PillGroup
+            label="按谁点的看待做"
+            layoutId="pending-who-pill"
+            options={["全部", ...[...new Set(scopedOrders.map((o) => o.orderedBy).filter(Boolean))]]}
+            value={pendingWho}
+            labelOf={(opt) =>
+              `${opt === me.name ? "你" : opt} ${opt === "全部" ? scopedOrders.length : scopedOrders.filter((o) => o.orderedBy === opt).length}单`
+            }
+            onChange={setPendingWho}
+          />
+        </div>
+      )}
+      {pendingCookNames.length + (hasHandover ? 1 : 0) > 1 && (
+        <div className="mt-3">
+          <PillGroup
+            label="按谁做的看待做"
+            layoutId="pending-cook-pill"
+            options={["全部", ...pendingCookNames, ...(hasHandover ? ["等接手"] : [])]}
+            value={pendingCook}
+            labelOf={(opt) =>
+              `${opt === me.name ? "你" : opt} ${
+                opt === "全部"
+                  ? scopedOrders.length
+                  : opt === "等接手"
+                    ? scopedOrders.filter((o) => o.items.some((i) => !i.cook && (i.declined || !i.owner))).length
+                    : scopedOrders.filter((o) => o.items.some((i) => (i.cook || (!i.declined ? i.owner : "")) === opt)).length
+              }单`
+            }
+            onChange={setPendingCook}
+          />
+        </div>
+      )}
+      {scopedOrders.some((o) => (o.note ?? "").trim() !== "" || o.items.some((i) => (i.note ?? "").trim() !== "")) &&
+        scopedOrders.some((o) => (o.note ?? "").trim() === "" && o.items.every((i) => (i.note ?? "").trim() === "")) && (
+        <div className="mt-3">
+          <PillGroup
+            label="看待做的有没备注"
+            layoutId="pending-note-pill"
+            options={["全部", "有备注", "没备注"]}
+            value={pendingNote}
+            labelOf={(opt) =>
+              `${opt} ${
+                opt === "全部"
+                  ? scopedOrders.length
+                  : scopedOrders.filter(
+                      (o) =>
+                        ((o.note ?? "").trim() !== "" || o.items.some((i) => (i.note ?? "").trim() !== "")) ===
+                        (opt === "有备注"),
+                    ).length
+              }单`
+            }
+            onChange={setPendingNote}
+          />
+        </div>
+      )}
+      {scopedOrders.some((o) => o.mealDate <= dateStr(new Date())) && scopedOrders.some((o) => o.mealDate > dateStr(new Date())) && (
+        <div className="mt-3">
+          <PillGroup
+            label="看待做的是哪天的"
+            layoutId="pending-when-pill"
+            options={["全部", "今天及以前", "以后"]}
+            value={pendingWhen}
+            labelOf={(opt) =>
+              `${opt} ${
+                opt === "全部"
+                  ? scopedOrders.length
+                  : scopedOrders.filter((o) => (o.mealDate <= dateStr(new Date())) === (opt === "今天及以前")).length
+              }单`
+            }
+            onChange={setPendingWhen}
+          />
+        </div>
+      )}
+      {scopedOrders.some((o) => o.items.length <= 1) && scopedOrders.some((o) => o.items.length > 1) && (
+        <div className="mt-3">
+          <PillGroup
+            label="看待做有几道菜"
+            layoutId="pending-size-pill"
+            options={["全部", "就一道", "两道以上"]}
+            value={pendingSize}
+            labelOf={(opt) =>
+              `${opt} ${
+                opt === "全部"
+                  ? scopedOrders.length
+                  : scopedOrders.filter((o) => (o.items.length <= 1) === (opt === "就一道")).length
+              }单`
+            }
+            onChange={setPendingSize}
+          />
+        </div>
+      )}
+      {scopedOrders.some((o) => handsOf(o) <= 1) && scopedOrders.some((o) => handsOf(o) > 1) && (
+        <div className="mt-3">
+          <PillGroup
+            label="看待做是几个人做"
+            layoutId="pending-hands-pill"
+            options={["全部", "一个人做", "多人分担"]}
+            value={pendingHands}
+            labelOf={(opt) =>
+              `${opt} ${
+                opt === "全部"
+                  ? scopedOrders.length
+                  : scopedOrders.filter((o) => (handsOf(o) <= 1) === (opt === "一个人做")).length
+              }单`
+            }
+            onChange={setPendingHands}
+          />
+        </div>
+      )}
+      {[...new Set(scopedOrders.map((o) => o.meal))].length > 1 && (
+        <div className="mt-3">
+          <PillGroup
+            label="按哪一餐看待做"
+            layoutId="pending-meal-pill"
+            options={["全部", ...MEALS.filter((m) => scopedOrders.some((o) => o.meal === m))]}
+            value={pendingMeal}
+            labelOf={(opt) =>
+              `${opt} ${opt === "全部" ? scopedOrders.length : scopedOrders.filter((o) => o.meal === opt).length}单`
+            }
+            onChange={setPendingMeal}
+          />
+        </div>
+      )}
+      {scopedOrders.some((o) => shopStateOf(o) === "还没买齐") && scopedOrders.some((o) => shopStateOf(o) === "食材买齐了") && (
+        <div className="mt-3">
+          <PillGroup
+            label="看待做的食材买齐没"
+            layoutId="pending-shop-pill"
+            options={["全部", "还没买齐", "食材买齐了"]}
+            value={pendingShop}
+            labelOf={(opt) =>
+              `${opt} ${opt === "全部" ? scopedOrders.length : scopedOrders.filter((o) => shopStateOf(o) === opt).length}单`
+            }
+            onChange={setPendingShop}
+          />
+        </div>
+      )}
+      {scopedOrders.some((o) => replyStateOf(o) === "还有菜没人做") && scopedOrders.some((o) => replyStateOf(o) === "都安排好了") && (
+        <div className="mt-3">
+          <PillGroup
+            label="看待做安排好没"
+            layoutId="pending-reply-pill"
+            options={["全部", "还有菜没人做", "都安排好了"]}
+            value={pendingReply}
+            labelOf={(opt) =>
+              `${opt} ${opt === "全部" ? scopedOrders.length : scopedOrders.filter((o) => replyStateOf(o) === opt).length}单`
+            }
+            onChange={setPendingReply}
+          />
+        </div>
+      )}
+      {scopedOrders.some((o) => progressStateOf(o) === "还没开做") && scopedOrders.some((o) => progressStateOf(o) === "有菜做完了") && (
+        <div className="mt-3">
+          <PillGroup
+            label="看待做开做没"
+            layoutId="pending-progress-pill"
+            options={["全部", "还没开做", "有菜做完了"]}
+            value={pendingProgress}
+            labelOf={(opt) =>
+              `${opt} ${opt === "全部" ? scopedOrders.length : scopedOrders.filter((o) => progressStateOf(o) === opt).length}单`
+            }
+            onChange={setPendingProgress}
+          />
+        </div>
+      )}
+      {scopedOrders.some((o) => declinedStateOf(o) === "有人做不了") && scopedOrders.some((o) => declinedStateOf(o) === "没人说做不了") && (
+        <div className="mt-3">
+          <PillGroup
+            label="看待做有没有人做不了"
+            layoutId="pending-declined-pill"
+            options={["全部", "有人做不了", "没人说做不了"]}
+            value={pendingDeclined}
+            labelOf={(opt) =>
+              `${opt} ${opt === "全部" ? scopedOrders.length : scopedOrders.filter((o) => declinedStateOf(o) === opt).length}单`
+            }
+            onChange={setPendingDeclined}
+          />
+        </div>
+      )}
+      {orders.length > 3 && (
+        <input
+          aria-label="搜待做的单"
+          placeholder="搜菜名、谁点的或谁做的"
+          value={pendingQuery}
+          onChange={(e) => setPendingQuery(e.target.value)}
+          className={`${inputCls} mt-3 w-full`}
+        />
+      )}
+      {pendingCooks.size > 0 && (
+        <p aria-label="还没做完谁做几道" className="mt-3 rounded-[20px] bg-soft px-4 py-3 text-base font-semibold leading-relaxed">
+          还没做完：{[...pendingCooks.entries()].map(([who, count]) => `${who}做 ${count} 道`).join(" · ")}
+        </p>
+      )}
+
+      {orders.length > 1 && mergedShop.size > 0 && (
+        <section aria-label="合并买菜清单" className="mt-4 rounded-[24px] bg-card p-4 shadow-sm ring-1 ring-line">
+          <Btn
+            variant="ghost"
+            ariaExpanded={openMergedShop}
+            onClick={() => setOpenMergedShop(!openMergedShop)}
+            className="min-h-11 px-2 py-2 text-base text-tomato"
+          >
+            合并买菜清单（{orders.length}单 · {mergedShop.size}样{mergedBought > 0 ? ` · 已买${mergedBought}` : ""}）
+            {openMergedShop ? "收起" : "展开"}
+          </Btn>
+          <Expand open={openMergedShop}>
+            {mergedShop.size > mergedBought && (
+              <Btn
+                variant="outline"
+                className="mb-2 min-h-11 px-4 py-2 text-sm"
+                onClick={() =>
+                  void copyShop(
+                    "买菜清单（还没买）",
+                    [...mergedShop.entries()]
+                      .filter(([, entry]) => entry.checkedOrders !== entry.orderIds.length)
+                      .map(([ing, entry]) => (entry.count > 1 ? `${ing} ×${entry.count}` : ing)),
+                  )
+                }
+              >
+                复制还没买的
+              </Btn>
+            )}
+            <ul className="flex flex-wrap gap-2 pb-2 pt-1">
+              {[...mergedShop.entries()].map(([ing, entry]) => {
+                const checked = entry.checkedOrders === entry.orderIds.length;
+                return (
+                  <li key={ing}>
+                    <motion.button
+                      type="button"
+                      aria-pressed={checked}
+                      aria-label={`合并食材${ing}${checked ? "已买" : "没买"}`}
+                      disabled={toggleMerged.isPending}
+                      onClick={() => toggleMerged.mutate({ ingredient: ing, orderIds: entry.orderIds, checked: !checked })}
+                      whileTap={{ scale: 0.92 }}
+                      transition={springTap}
+                      className={`flex min-h-11 cursor-pointer items-center rounded-full px-4 py-2.5 text-base font-semibold transition-colors ${
+                        checked ? "bg-soft text-dim line-through" : "bg-card text-ink ring-1 ring-line"
+                      }`}
+                    >
+                      {checked ? "✓ " : ""}
+                      {ing}
+                      {entry.count > 1 ? ` ×${entry.count}` : ""}
+                    </motion.button>
+                  </li>
+                );
+              })}
+            </ul>
+          </Expand>
+        </section>
+      )}
 
       {visibleOrders.length === 0 ? (
         <div className="mt-6 rounded-[24px] bg-card p-5 text-center shadow-sm ring-1 ring-line">
           <p className="text-base font-medium leading-relaxed text-dim">
-            还没有和你相关的待做菜。家人点了你的拿手菜，或者你点了「我来做」，会出现在这里。
+            {pendingQuery.trim()
+              ? `没找到和「${pendingQuery.trim()}」有关的待做单。`
+              : pendingDeclined !== "全部"
+                ? `没有${pendingDeclined}的${pendingStatus === "全部状态" ? "" : `「${pendingStatus}」`}待做单。`
+              : pendingProgress !== "全部"
+                ? `没有${pendingProgress}的${pendingStatus === "全部状态" ? "" : `「${pendingStatus}」`}待做单。`
+              : pendingReply !== "全部"
+                ? `没有${pendingReply}的${pendingStatus === "全部状态" ? "" : `「${pendingStatus}」`}待做单。`
+              : pendingShop !== "全部"
+                ? `没有${pendingShop}的${pendingStatus === "全部状态" ? "" : `「${pendingStatus}」`}待做单。`
+              : pendingMeal !== "全部"
+                ? `没有${pendingMeal}的${pendingStatus === "全部状态" ? "" : `「${pendingStatus}」`}待做单。`
+              : pendingCook === "等接手"
+                ? `没有等接手的${pendingStatus === "全部状态" ? "" : `「${pendingStatus}」`}待做单，都有人做了。`
+                : pendingCook !== "全部"
+                  ? `没有${pendingCook === me.name ? "你" : pendingCook}做的${pendingStatus === "全部状态" ? "" : `「${pendingStatus}」`}待做单。`
+                : pendingSize !== "全部"
+                  ? `没有${pendingSize}的${pendingStatus === "全部状态" ? "" : `「${pendingStatus}」`}待做单。`
+                : pendingWhen !== "全部"
+                  ? `没有${pendingWhen}的${pendingStatus === "全部状态" ? "" : `「${pendingStatus}」`}待做单。`
+                : pendingNote !== "全部"
+                  ? `没有${pendingNote}的${pendingStatus === "全部状态" ? "" : `「${pendingStatus}」`}待做单。`
+                : pendingWho !== "全部"
+                  ? `没有${pendingWho === me.name ? "你" : pendingWho}点的${pendingStatus === "全部状态" ? "" : `「${pendingStatus}」`}待做单。`
+                  : pendingStatus !== "全部状态"
+                    ? `还没有「${pendingStatus}」的单。`
+                    : "还没有和你相关的待做菜。家人点了你的拿手菜，或者你点了「我来做」，会出现在这里。"}
           </p>
-          <Btn variant="soft" onClick={() => setRelatedOnly(false)} className="mt-3 min-h-11 px-5 py-2">
+          <Btn
+            variant="soft"
+            onClick={() => {
+              setPendingQuery("");
+              setRelatedOnly(false);
+              setPendingStatus("全部状态");
+              setPendingWho("全部");
+              setPendingCook("全部");
+              setPendingNote("全部");
+              setPendingWhen("全部");
+              setPendingSize("全部");
+              setPendingHands("全部");
+              setPendingMeal("全部");
+              setPendingShop("全部");
+              setPendingReply("全部");
+              setPendingProgress("全部");
+              setPendingDeclined("全部");
+            }}
+            className="mt-3 min-h-11 px-5 py-2"
+          >
             看全部待做
           </Btn>
         </div>
@@ -2714,6 +3833,22 @@ function PendingTab({
                       {openShop === o.id ? "收起" : "展开"}
                     </Btn>
                     <Expand open={openShop === o.id}>
+                      {shop.size > boughtCount && (
+                        <Btn
+                          variant="outline"
+                          className="mb-2 min-h-11 px-4 py-2 text-sm"
+                          onClick={() =>
+                            void copyShop(
+                              `${dateLabel(o.mealDate)}${o.meal}买菜清单（还没买）`,
+                              [...shop.entries()]
+                                .filter(([ing]) => !o.checkedIngredients.includes(ing))
+                                .map(([ing, n]) => (n > 1 ? `${ing} ×${n}` : ing)),
+                            )
+                          }
+                        >
+                          复制还没买的
+                        </Btn>
+                      )}
                       <ul className="flex flex-wrap gap-2 pb-2 pt-1">
                         {[...shop.entries()].map(([ing, n]) => {
                           const checked = o.checkedIngredients.includes(ing);
@@ -2881,7 +4016,7 @@ function QuickAddSheet({
   const rows = useMemo(() => {
     const seen = new Set<string>();
     const out: (QuickDish & { dup: boolean })[] = [];
-    for (const n of parseQuickAdd(text).slice(0, 30)) {
+    for (const n of parseQuickAdd(text)) {
       const d = quickDish(n);
       const key = dishKey(d.name);
       if (seen.has(key) || hidden.includes(key)) continue;
@@ -2890,7 +4025,6 @@ function QuickAddSheet({
     }
     return out;
   }, [text, hidden, ownedKeys]);
-  const overflow = useMemo(() => Math.max(0, parseQuickAdd(text).length - 30), [text]);
   const fresh = rows.filter((r) => !r.dup);
 
   const pickList = useMemo(() => {
@@ -2912,10 +4046,6 @@ function QuickAddSheet({
     setError("");
     if (picked.includes(name)) {
       setPicked(picked.filter((x) => x !== name));
-      return;
-    }
-    if (picked.length >= 30) {
-      setError("一次最多加 30 道，先存下这批再继续加。");
       return;
     }
     setPicked([...picked, name]);
@@ -2946,11 +4076,17 @@ function QuickAddSheet({
             spice: r.spice,
           }));
     try {
-      const res = await api.addDishes(
-        owner.id != null
-          ? { dishes: payload, ownerId: owner.id, owner: owner.name }
-          : { dishes: payload, ownerId: null },
-      );
+      const res = { added: [] as string[], skipped: [] as string[], failed: [] as string[] };
+      for (let i = 0; i < payload.length; i += 30) {
+        const part = await api.addDishes(
+          owner.id != null
+            ? { dishes: payload.slice(i, i + 30), ownerId: owner.id, owner: owner.name }
+            : { dishes: payload.slice(i, i + 30), ownerId: null },
+        );
+        res.added.push(...part.added);
+        res.skipped.push(...part.skipped);
+        res.failed.push(...part.failed);
+      }
       setText("");
       setHidden([]);
       setPicked([]);
@@ -3144,9 +4280,9 @@ function QuickAddSheet({
               <p className="mt-2 text-sm font-medium leading-relaxed text-dim">
                 顿号、逗号连着写也行。只存你写的菜名和分类，做法、用时、辣度不用现在填。
               </p>
-              {overflow > 0 && (
+              {rows.length > 30 && (
                 <p className="mt-2 text-sm font-semibold text-tomato">
-                  一次最多 30 道，后面还有 {overflow} 道这次先不加。
+                  这次 {rows.length} 道会分批存好，不用手动拆。
                 </p>
               )}
             </div>
@@ -3710,6 +4846,18 @@ function RecipesTab({
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
   const [openId, setOpenId] = useState<number | null>(null);
   const [who, setWho] = useState<string>("全部");
+  const [recipeCat, setRecipeCat] = useState<"全部" | Category>("全部");
+  const [recipeDetail, setRecipeDetail] = useState<"全部" | "有做法" | "没写做法">("全部");
+  const [recipeIngredients, setRecipeIngredients] = useState<"全部" | "有食材" | "没写食材">("全部");
+  const [recipePhoto, setRecipePhoto] = useState<"全部" | "有照片" | "没照片">("全部");
+  const [recipeFavorite, setRecipeFavorite] = useState<"全部" | "我收藏的" | "没收藏">("全部");
+  const [recipeMinutes, setRecipeMinutes] = useState<"全部" | "有用时" | "没写用时">("全部");
+  const [recipeSpice, setRecipeSpice] = useState<"全部" | "有辣度" | "没写辣度">("全部");
+  const [recipeOrdered, setRecipeOrdered] = useState<"全部" | "点过的" | "还没被点过">("全部");
+  const [recipeOften, setRecipeOften] = useState<"全部" | "常点的" | "不常点的">("全部");
+  const [recipeRecent, setRecipeRecent] = useState<"全部" | "近7天吃过" | "7天没吃过">("全部");
+  const [recipeQuick, setRecipeQuick] = useState<"全部" | "30分钟内" | "超过30分钟">("全部");
+  const [recipeComplete, setRecipeComplete] = useState<"全部" | "信息齐了" | "还缺信息">("全部");
   const [query, setQuery] = useState("");
   const [aiOpen, setAiOpen] = useState(false);
   const [aiPublished, setAiPublished] = useState("");
@@ -3747,7 +4895,7 @@ function RecipesTab({
   };
   const nameHits = useMemo(() => {
     const name = form?.name.trim() ?? "";
-    if (!form || form.id != null || form.steps.trim() || !name) return [];
+    if (!form || form.steps.trim() || !name) return [];
     return suggestRecipes(name, 4);
   }, [form?.name, form?.id, form?.steps]);
 
@@ -3806,6 +4954,29 @@ function RecipesTab({
     onError: fail,
     onSettled: invalidate,
   });
+  const merge = useMutation({
+    mutationFn: (v: { keep: Dish; drop: Dish }) => api.mergeDish({ keepId: v.keep.id, dropId: v.drop.id }),
+    onSuccess: (_r, v) => setNotice(`「${v.drop.name}」合并进「${v.keep.name}」了，点单记录也一起带过去了。`),
+    onError: fail,
+    onSettled: invalidate,
+  });
+  const claimUnsigned = useMutation({
+    mutationFn: (d: Dish) =>
+      api.updateDish({
+        id: d.id,
+        name: d.name,
+        category: d.category,
+        ingredients: d.ingredients,
+        steps: d.steps,
+        minutes: d.minutes,
+        spice: d.spice,
+        owner: myName,
+        ownerId: myId,
+      }),
+    onSuccess: (_r, d) => setNotice(`「${d.name}」记到你名下了，家人点它就是你来回应。`),
+    onError: (e) => setNotice(e instanceof Error ? e.message : "没存上，再试一次。"),
+    onSettled: invalidate,
+  });
   const publishAi = async (dish: AiRecipe) => {
     await api.addDish({ ...dish, ownerId: myId, owner: myName, image: "" });
     setAiPublished(dish.name);
@@ -3829,17 +5000,114 @@ function RecipesTab({
     if (m) return belongsTo(d, m);
     return d.owner === who;
   };
-  const shownDishes = data.dishes
-    .filter(matchWho)
+  const scopedByWho = data.dishes.filter(matchWho);
+  const scopedByCat = scopedByWho.filter((d) => recipeCat === "全部" || d.category === recipeCat);
+  const withStepsCount = scopedByCat.filter((d) => d.steps.trim() !== "").length;
+  const withoutStepsCount = scopedByCat.length - withStepsCount;
+  const scopedByDetail = scopedByCat.filter(
+    (d) => recipeDetail === "全部" || (recipeDetail === "有做法" ? d.steps.trim() !== "" : d.steps.trim() === ""),
+  );
+  const withIngredientsCount = scopedByDetail.filter((d) => d.ingredients.trim() !== "").length;
+  const withoutIngredientsCount = scopedByDetail.length - withIngredientsCount;
+  const scopedByIngredients = scopedByDetail.filter(
+    (d) =>
+      recipeIngredients === "全部" ||
+      (recipeIngredients === "有食材" ? d.ingredients.trim() !== "" : d.ingredients.trim() === ""),
+  );
+  const withPhotoCount = scopedByIngredients.filter((d) => d.image.trim() !== "").length;
+  const withoutPhotoCount = scopedByIngredients.length - withPhotoCount;
+  const scopedByPhoto = scopedByIngredients.filter(
+    (d) => recipePhoto === "全部" || (recipePhoto === "有照片" ? d.image.trim() !== "" : d.image.trim() === ""),
+  );
+  const favoriteCount = scopedByPhoto.filter((d) => d.favorite).length;
+  const notFavoriteCount = scopedByPhoto.length - favoriteCount;
+  const scopedByFavorite = scopedByPhoto.filter(
+    (d) => recipeFavorite === "全部" || (recipeFavorite === "我收藏的" ? d.favorite : !d.favorite),
+  );
+  const withMinutesCount = scopedByFavorite.filter((d) => d.minutes > 0).length;
+  const withoutMinutesCount = scopedByFavorite.length - withMinutesCount;
+  const scopedByMinutes = scopedByFavorite.filter(
+    (d) => recipeMinutes === "全部" || (recipeMinutes === "有用时" ? d.minutes > 0 : d.minutes <= 0),
+  );
+  const withSpiceCount = scopedByMinutes.filter((d) => d.spice >= 0).length;
+  const withoutSpiceCount = scopedByMinutes.length - withSpiceCount;
+  const scopedBySpice = scopedByMinutes.filter(
+    (d) => recipeSpice === "全部" || (recipeSpice === "有辣度" ? d.spice >= 0 : d.spice < 0),
+  );
+  const orderedCount = scopedBySpice.filter((d) => d.timesOrdered > 0).length;
+  const neverOrderedCount = scopedBySpice.length - orderedCount;
+  const scopedByOrdered = scopedBySpice.filter(
+    (d) => recipeOrdered === "全部" || (recipeOrdered === "点过的" ? d.timesOrdered > 0 : d.timesOrdered <= 0),
+  );
+  const oftenCount = scopedByOrdered.filter((d) => d.timesOrdered >= 2).length;
+  const seldomCount = scopedByOrdered.length - oftenCount;
+  const scopedByOften = scopedByOrdered.filter(
+    (d) => recipeOften === "全部" || (recipeOften === "常点的" ? d.timesOrdered >= 2 : d.timesOrdered < 2),
+  );
+  const lastEatenAt = new Map<string, string>();
+  for (const o of data.orders) {
+    if (o.status !== "开饭了") continue;
+    for (const i of o.items) {
+      const k = i.dishId != null ? `id-${i.dishId}` : `name-${i.dishName}`;
+      if (!lastEatenAt.has(k) || o.mealDate > lastEatenAt.get(k)!) lastEatenAt.set(k, o.mealDate);
+    }
+  }
+  const eatenRecently = (d: Dish) => {
+    const last = lastEatenAt.get(`id-${d.id}`) ?? lastEatenAt.get(`name-${d.name}`);
+    if (!last) return false;
+    const days = Math.round((Date.parse(dateStr(new Date())) - Date.parse(last)) / 86400000);
+    return days >= 0 && days <= 6;
+  };
+  const recentCount = scopedByOften.filter(eatenRecently).length;
+  const notRecentCount = scopedByOften.length - recentCount;
+  const scopedByRecent = scopedByOften.filter(
+    (d) => recipeRecent === "全部" || (recipeRecent === "近7天吃过" ? eatenRecently(d) : !eatenRecently(d)),
+  );
+  const quickCount = scopedByRecent.filter((d) => d.minutes > 0 && d.minutes <= 30).length;
+  const slowCount = scopedByRecent.filter((d) => d.minutes > 30).length;
+  const scopedByQuick = scopedByRecent.filter(
+    (d) =>
+      recipeQuick === "全部" ||
+      (recipeQuick === "30分钟内" ? d.minutes > 0 && d.minutes <= 30 : d.minutes > 30),
+  );
+  const recipeCompleteCount = scopedByQuick.filter(
+    (d) => d.steps.trim() !== "" && d.ingredients.trim() !== "" && d.minutes > 0 && d.spice >= 0,
+  ).length;
+  const recipeIncompleteCount = scopedByQuick.length - recipeCompleteCount;
+  const shownDishes = scopedByQuick
+    .filter(
+      (d) =>
+        recipeComplete === "全部" ||
+        (recipeComplete === "信息齐了"
+          ? d.steps.trim() !== "" && d.ingredients.trim() !== "" && d.minutes > 0 && d.spice >= 0
+          : d.steps.trim() === "" || d.ingredients.trim() === "" || d.minutes <= 0 || d.spice < 0),
+    )
     .filter((d) => q === "" || d.name.includes(q) || d.ingredients.includes(q))
     .slice()
     .sort((a, b) => ownerRank(a.owner) - ownerRank(b.owner));
+  const dupGroups = (() => {
+    const byKey = new Map<string, Dish[]>();
+    for (const d of data.dishes) {
+      const ownerKey = d.ownerId != null ? `id-${d.ownerId}` : `name-${d.owner}`;
+      const key = `${ownerKey}|${dishKey(d.name)}`;
+      byKey.set(key, [...(byKey.get(key) ?? []), d]);
+    }
+    return [...byKey.values()].filter((g) => g.length > 1);
+  })();
   const filterOptions = [
     "全部",
     ...people,
     ...[...new Set(data.dishes.map((d) => d.owner))].filter((o) => o !== "" && !people.includes(o)),
     ...(data.dishes.some((d) => d.owner === "") ? ["未署名"] : []),
   ];
+  const ownerCounts = filterOptions.slice(1).map((name) => ({
+    name,
+    count: data.dishes.filter((d) => {
+      if (name === "未署名") return d.owner === "";
+      const m = members.find((x) => x.name === name);
+      return m ? belongsTo(d, m) : d.owner === name;
+    }).length,
+  }));
 
   return (
     <div>
@@ -3873,9 +5141,203 @@ function RecipesTab({
           options={filterOptions}
           value={who}
           onChange={setWho}
+          labelOf={(name) =>
+            name === "全部"
+              ? `全部·${data.dishes.length}道`
+              : `${name === myName ? "你" : name}·${ownerCounts.find((o) => o.name === name)?.count ?? 0}道`
+          }
           className="no-scrollbar flex-nowrap overflow-x-auto"
         />
       </div>
+
+      {ownerCounts.length > 0 && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {ownerCounts.map((o) => (
+            <button
+              key={o.name}
+              type="button"
+              aria-label={`看${o.name === myName ? "你" : o.name}的拿手菜，共${o.count}道`}
+              onClick={() => setWho(o.name)}
+              className={`min-h-11 rounded-full px-3 py-2 text-sm font-bold shadow-sm ring-1 ring-line ${who === o.name ? "bg-tomato text-white" : "bg-card text-ink"}`}
+            >
+              {o.name === myName ? "你" : o.name}会做 {o.count} 道
+            </button>
+          ))}
+          {ownerCounts.some((o) => o.name === "未署名" && o.count > 0) && (
+            <span className="text-sm font-medium text-dim">未署名的菜还没分人，点开看看是谁会做。</span>
+          )}
+        </div>
+      )}
+
+      {data.dishes.length > 0 && (
+        <PillGroup
+          label="菜谱按分类看"
+          layoutId="recipe-cat-pill"
+          options={["全部", ...CATEGORIES]}
+          value={recipeCat}
+          labelOf={(c) =>
+            `${c}·${c === "全部" ? scopedByWho.length : scopedByWho.filter((d) => d.category === c).length}道`
+          }
+          onChange={(v) => setRecipeCat(v as "全部" | Category)}
+          className="no-scrollbar mt-3 flex-nowrap overflow-x-auto"
+        />
+      )}
+
+      {data.dishes.length > 0 && ((withStepsCount > 0 && withoutStepsCount > 0) || recipeDetail !== "全部") && (
+        <PillGroup
+          label="菜谱按有没有做法看"
+          layoutId="recipe-detail-pill"
+          options={["全部", "有做法", "没写做法"]}
+          value={recipeDetail}
+          labelOf={(v) =>
+            `${v}·${v === "全部" ? scopedByCat.length : v === "有做法" ? withStepsCount : withoutStepsCount}道`
+          }
+          onChange={(v) => setRecipeDetail(v as "全部" | "有做法" | "没写做法")}
+          className="no-scrollbar mt-3 flex-nowrap overflow-x-auto"
+        />
+      )}
+
+      {data.dishes.length > 0 &&
+        ((withIngredientsCount > 0 && withoutIngredientsCount > 0) || recipeIngredients !== "全部") && (
+          <PillGroup
+            label="菜谱按有没有食材看"
+            layoutId="recipe-ingredients-pill"
+            options={["全部", "有食材", "没写食材"]}
+            value={recipeIngredients}
+            labelOf={(v) =>
+              `${v}·${v === "全部" ? scopedByDetail.length : v === "有食材" ? withIngredientsCount : withoutIngredientsCount}道`
+            }
+            onChange={(v) => setRecipeIngredients(v as "全部" | "有食材" | "没写食材")}
+            className="no-scrollbar mt-3 flex-nowrap overflow-x-auto"
+          />
+        )}
+
+      {data.dishes.length > 0 && ((withPhotoCount > 0 && withoutPhotoCount > 0) || recipePhoto !== "全部") && (
+        <PillGroup
+          label="菜谱按有没有自家照片看"
+          layoutId="recipe-photo-pill"
+          options={["全部", "有照片", "没照片"]}
+          value={recipePhoto}
+          labelOf={(v) =>
+            `${v}·${v === "全部" ? scopedByIngredients.length : v === "有照片" ? withPhotoCount : withoutPhotoCount}道`
+          }
+          onChange={(v) => setRecipePhoto(v as "全部" | "有照片" | "没照片")}
+          className="no-scrollbar mt-3 flex-nowrap overflow-x-auto"
+        />
+      )}
+
+      {data.dishes.length > 0 && ((favoriteCount > 0 && notFavoriteCount > 0) || recipeFavorite !== "全部") && (
+        <PillGroup
+          label="菜谱按我有没有收藏看"
+          layoutId="recipe-favorite-pill"
+          options={["全部", "我收藏的", "没收藏"]}
+          value={recipeFavorite}
+          labelOf={(v) =>
+            `${v}·${v === "全部" ? scopedByPhoto.length : v === "我收藏的" ? favoriteCount : notFavoriteCount}道`
+          }
+          onChange={(v) => setRecipeFavorite(v as "全部" | "我收藏的" | "没收藏")}
+          className="no-scrollbar mt-3 flex-nowrap overflow-x-auto"
+        />
+      )}
+
+      {data.dishes.length > 0 && ((withMinutesCount > 0 && withoutMinutesCount > 0) || recipeMinutes !== "全部") && (
+        <PillGroup
+          label="菜谱按有没有写用时看"
+          layoutId="recipe-minutes-pill"
+          options={["全部", "有用时", "没写用时"]}
+          value={recipeMinutes}
+          labelOf={(v) =>
+            `${v}·${v === "全部" ? scopedByFavorite.length : v === "有用时" ? withMinutesCount : withoutMinutesCount}道`
+          }
+          onChange={(v) => setRecipeMinutes(v as "全部" | "有用时" | "没写用时")}
+          className="no-scrollbar mt-3 flex-nowrap overflow-x-auto"
+        />
+      )}
+
+      {data.dishes.length > 0 && ((withSpiceCount > 0 && withoutSpiceCount > 0) || recipeSpice !== "全部") && (
+        <PillGroup
+          label="菜谱按有没有写辣度看"
+          layoutId="recipe-spice-pill"
+          options={["全部", "有辣度", "没写辣度"]}
+          value={recipeSpice}
+          labelOf={(v) =>
+            `${v}·${v === "全部" ? scopedByMinutes.length : v === "有辣度" ? withSpiceCount : withoutSpiceCount}道`
+          }
+          onChange={(v) => setRecipeSpice(v as "全部" | "有辣度" | "没写辣度")}
+          className="no-scrollbar mt-3 flex-nowrap overflow-x-auto"
+        />
+      )}
+
+      {data.dishes.length > 0 && ((orderedCount > 0 && neverOrderedCount > 0) || recipeOrdered !== "全部") && (
+        <PillGroup
+          label="菜谱按有没有被点过看"
+          layoutId="recipe-ordered-pill"
+          options={["全部", "点过的", "还没被点过"]}
+          value={recipeOrdered}
+          labelOf={(v) =>
+            `${v}·${v === "全部" ? scopedBySpice.length : v === "点过的" ? orderedCount : neverOrderedCount}道`
+          }
+          onChange={(v) => setRecipeOrdered(v as "全部" | "点过的" | "还没被点过")}
+          className="no-scrollbar mt-3 flex-nowrap overflow-x-auto"
+        />
+      )}
+
+      {data.dishes.length > 0 && ((oftenCount > 0 && seldomCount > 0) || recipeOften !== "全部") && (
+        <PillGroup
+          label="菜谱按点得常不常看"
+          layoutId="recipe-often-pill"
+          options={["全部", "常点的", "不常点的"]}
+          value={recipeOften}
+          labelOf={(v) =>
+            `${v}·${v === "全部" ? scopedByOrdered.length : v === "常点的" ? oftenCount : seldomCount}道`
+          }
+          onChange={(v) => setRecipeOften(v as "全部" | "常点的" | "不常点的")}
+          className="no-scrollbar mt-3 flex-nowrap overflow-x-auto"
+        />
+      )}
+
+      {data.dishes.length > 0 && ((recentCount > 0 && notRecentCount > 0) || recipeRecent !== "全部") && (
+        <PillGroup
+          label="菜谱按近7天吃没吃过看"
+          layoutId="recipe-recent-pill"
+          options={["全部", "近7天吃过", "7天没吃过"]}
+          value={recipeRecent}
+          labelOf={(v) =>
+            `${v}·${v === "全部" ? scopedByOften.length : v === "近7天吃过" ? recentCount : notRecentCount}道`
+          }
+          onChange={(v) => setRecipeRecent(v as "全部" | "近7天吃过" | "7天没吃过")}
+          className="no-scrollbar mt-3 flex-nowrap overflow-x-auto"
+        />
+      )}
+
+      {data.dishes.length > 0 && ((quickCount > 0 && slowCount > 0) || recipeQuick !== "全部") && (
+        <PillGroup
+          label="菜谱按做起来快不快看"
+          layoutId="recipe-quick-pill"
+          options={["全部", "30分钟内", "超过30分钟"]}
+          value={recipeQuick}
+          labelOf={(v) =>
+            `${v}·${v === "全部" ? scopedByRecent.length : v === "30分钟内" ? quickCount : slowCount}道`
+          }
+          onChange={(v) => setRecipeQuick(v as "全部" | "30分钟内" | "超过30分钟")}
+          className="no-scrollbar mt-3 flex-nowrap overflow-x-auto"
+        />
+      )}
+
+      {data.dishes.length > 0 &&
+        ((recipeCompleteCount > 0 && recipeIncompleteCount > 0) || recipeComplete !== "全部") && (
+          <PillGroup
+            label="菜谱按信息齐不齐看"
+            layoutId="recipe-complete-pill"
+            options={["全部", "信息齐了", "还缺信息"]}
+            value={recipeComplete}
+            labelOf={(v) =>
+              `${v}·${v === "全部" ? scopedByQuick.length : v === "信息齐了" ? recipeCompleteCount : recipeIncompleteCount}道`
+            }
+            onChange={(v) => setRecipeComplete(v as "全部" | "信息齐了" | "还缺信息")}
+            className="no-scrollbar mt-3 flex-nowrap overflow-x-auto"
+          />
+        )}
 
       <div className="relative mt-3">
         <span aria-hidden className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-lg text-dim">
@@ -3901,6 +5363,24 @@ function RecipesTab({
         )}
       </div>
 
+      {dupGroups.length > 0 && (
+        <div className="mt-4 rounded-[24px] bg-card p-4 shadow-sm ring-1 ring-line">
+          <p className="text-base font-extrabold">有重复的拿手菜</p>
+          <p className="mt-1 text-sm font-medium text-dim">同一个人名下像同一道菜的，合并后只留一道，做法、收藏和点单记录都会带过去。</p>
+          <ul className="mt-3 space-y-2">
+            {dupGroups.map((g) => {
+              const keep = g.slice().sort((x, y) => Number(Boolean(y.steps)) - Number(Boolean(x.steps)) || y.timesOrdered - x.timesOrdered || x.id - y.id)[0]!;
+              return g.filter((d) => d.id !== keep.id).map((drop) => (
+                <li key={`${keep.id}-${drop.id}`} className="flex items-center gap-2">
+                  <span className="min-w-0 flex-1 truncate text-sm font-bold">{keep.owner || "未署名"}：{keep.name} / {drop.name}</span>
+                  <Btn variant="soft" ariaLabel={`把${drop.name}合并进${keep.name}`} disabled={merge.isPending} onClick={() => merge.mutate({ keep, drop })} className="min-h-11 shrink-0 px-3 py-2 text-sm">合并</Btn>
+                </li>
+              ));
+            })}
+          </ul>
+        </div>
+      )}
+
       {data.dishes.length === 0 && (
         <p className="py-10 text-center text-lg font-medium text-dim">
           还没有自家菜谱。
@@ -3909,9 +5389,72 @@ function RecipesTab({
         </p>
       )}
       {data.dishes.length > 0 && shownDishes.length === 0 && (
-        <p className="py-10 text-center text-lg font-medium text-dim">
-          {q !== "" ? `没搜到「${q}」，换个词试试。` : `${who}名下还没有菜，加一道吧。`}
-        </p>
+        <div className="py-10 text-center">
+          <p className="text-lg font-medium text-dim">
+            {q !== ""
+              ? `没搜到「${q}」，换个词试试。`
+              : recipeComplete !== "全部"
+                ? recipeComplete === "信息齐了"
+                  ? "这一范围里还没有做法、食材、用时、辣度都写齐的菜，换个看法试试。"
+                  : "这一范围里的菜信息都写齐了，换个看法试试。"
+                : recipeQuick !== "全部"
+                ? recipeQuick === "30分钟内"
+                  ? "这一范围里没有写了用时且30分钟内能做好的菜，换个看法试试。"
+                  : "这一范围里没有写了用时且超过30分钟的菜，换个看法试试。"
+                : recipeRecent !== "全部"
+                ? recipeRecent === "近7天吃过"
+                  ? "这一范围里的菜近7天都还没吃过，换个看法试试。"
+                  : "这一范围里的菜近7天都吃过了，换个看法试试。"
+                : recipeOften !== "全部"
+                ? recipeOften === "常点的"
+                  ? "这一范围里还没有点过2次以上的菜，换个看法试试。"
+                  : "这一范围里的菜都常点，换个看法试试。"
+                : recipeOrdered !== "全部"
+                ? recipeOrdered === "点过的"
+                  ? "这一范围里的菜家人还没点过，换个看法试试。"
+                  : "这一范围里的菜家人都点过了，换个看法试试。"
+                : recipeSpice !== "全部"
+                ? `${who === "全部" ? "家里" : who}没有${recipeSpice}的菜，换个看法试试。`
+              : recipeMinutes !== "全部"
+                ? `${who === "全部" ? "家里" : who}没有${recipeMinutes}的菜，换个看法试试。`
+                : recipeFavorite !== "全部"
+                ? recipeFavorite === "我收藏的"
+                  ? "你还没有收藏这一范围里的菜，点菜名右边的星星就能收藏。"
+                  : "这一范围里的菜你都收藏了，换个看法试试。"
+                : recipePhoto !== "全部"
+                ? `${who === "全部" ? "家里" : who}没有${recipePhoto}的菜，换个看法试试。`
+                : recipeIngredients !== "全部"
+                  ? `${who === "全部" ? "家里" : who}没有${recipeIngredients}的菜，换个看法试试。`
+                  : recipeDetail !== "全部"
+                  ? `${who === "全部" ? "家里" : who}没有${recipeDetail}的菜，换个看法试试。`
+                  : recipeCat !== "全部"
+                    ? `${who === "全部" ? "家里" : who}还没有${recipeCat}，换个分类或加一道吧。`
+                    : `${who}名下还没有菜，加一道吧。`}
+          </p>
+          <Btn
+            variant="soft"
+            ariaLabel="清空菜谱筛选，看全家拿手菜"
+            onClick={() => {
+              setQuery("");
+              setWho("全部");
+              setRecipeCat("全部");
+              setRecipeDetail("全部");
+              setRecipeIngredients("全部");
+              setRecipePhoto("全部");
+              setRecipeFavorite("全部");
+              setRecipeMinutes("全部");
+              setRecipeSpice("全部");
+              setRecipeOrdered("全部");
+              setRecipeOften("全部");
+              setRecipeRecent("全部");
+              setRecipeQuick("全部");
+              setRecipeComplete("全部");
+            }}
+            className="mt-3 min-h-11 px-5 py-2.5 text-sm"
+          >
+            清空筛选，看全部{data.dishes.length}道
+          </Btn>
+        </div>
       )}
 
       <ul className="mt-5 space-y-3">
@@ -3982,7 +5525,17 @@ function RecipesTab({
                   <Expand open={openId === d.id}>
                     <div className="pl-[4.25rem] pt-3">
                       <RecipeSteps ingredients={d.ingredients} steps={d.steps} />
-                      <div className="flex gap-2 pt-3">
+                      <div className="flex flex-wrap gap-2 pt-3">
+                        {d.owner === "" && d.ownerId == null && (
+                          <Btn
+                            ariaLabel={`这道我会做，把${d.name}记到我名下`}
+                            disabled={claimUnsigned.isPending}
+                            onClick={() => claimUnsigned.mutate(d)}
+                            className="min-h-11 px-4 py-2 text-base"
+                          >
+                            这道我会做
+                          </Btn>
+                        )}
                         <Btn
                           variant="soft"
                           onClick={() => {
@@ -4308,22 +5861,23 @@ function HistoryTab({
     onError: fail,
     onSettled: invalidate,
   });
+  const dishIds = new Set(data.dishes.map((d) => d.id));
+  const unlinked = (o: Order) => o.items.filter((i) => i.dishId == null || !dishIds.has(i.dishId));
   const collect = useMutation({
     mutationFn: (o: Order) => {
-      const names = [...new Set(o.items.filter((i) => i.dishId == null).map((i) => i.dishName))];
+      const pairs = unlinked(o).map((i) => ({ itemId: i.id, dish: quickDish(i.dishName) }));
+      const byName = new Map(pairs.map((x) => [x.dish.name, x.dish]));
       return api.addDishes({
-        dishes: names.map((n) => {
-          const d = quickDish(n);
-          return {
-            name: d.name,
-            category: d.category,
-            ingredients: d.ingredients,
-            steps: d.steps,
-            minutes: d.minutes,
-            spice: d.spice,
-          };
-        }),
+        dishes: [...byName.values()].map((d) => ({
+          name: d.name,
+          category: d.category,
+          ingredients: d.ingredients,
+          steps: d.steps,
+          minutes: d.minutes,
+          spice: d.spice,
+        })),
         ownerId: data.user.id,
+        fromOrderItems: pairs.map((x) => ({ itemId: x.itemId, name: x.dish.name })),
       });
     },
     onSuccess: (r) =>
@@ -4332,12 +5886,59 @@ function HistoryTab({
     onSettled: invalidate,
   });
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [historyScope, setHistoryScope] = useState("全部");
+  const [historyWho, setHistoryWho] = useState("全部");
+  const [historyCook, setHistoryCook] = useState("全部");
+  const [historyNote, setHistoryNote] = useState("全部");
+  const [historyWhen, setHistoryWhen] = useState("全部");
+  const [historySize, setHistorySize] = useState("全部");
+  const [historyHands, setHistoryHands] = useState("全部");
+  const [historyMeal, setHistoryMeal] = useState("全部");
 
   const past = data.orders.filter((o) => o.status === "开饭了" || o.status === "已取消");
   const eaten = data.orders.filter((o) => o.status === "开饭了");
   const dishCount = new Map<string, number>();
   for (const o of eaten) for (const it of o.items) dishCount.set(it.dishName, (dishCount.get(it.dishName) ?? 0) + 1);
   const top = [...dishCount.entries()].sort((a, b) => b[1] - a[1])[0];
+  const weekStart = dateStr(addDays(new Date(), -6));
+  const weekEaten = eaten.filter((o) => o.mealDate >= weekStart);
+  const weekDishCount = new Map<string, number>();
+  const weekCookCount = new Map<string, number>();
+  for (const o of weekEaten) {
+    for (const it of o.items) {
+      weekDishCount.set(it.dishName, (weekDishCount.get(it.dishName) ?? 0) + 1);
+      const cook = it.cook || it.owner;
+      if (cook) weekCookCount.set(cook, (weekCookCount.get(cook) ?? 0) + 1);
+    }
+  }
+  const weekDishes = [...weekDishCount.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh"));
+  const weekCooks = [...weekCookCount.entries()].sort((a, b) => b[1] - a[1]);
+  const cookSummary = (o: Order) => {
+    const counts = new Map<string, number>();
+    for (const it of o.items) {
+      const cook = it.cook || it.owner || "还没分人";
+      counts.set(cook, (counts.get(cook) ?? 0) + it.qty);
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([name, count]) => `${name}${count}道`).join("、");
+  };
+
+  const historyCookNames = [...new Set(past.flatMap((o) => o.items.map((i) => i.cook || i.owner)).filter(Boolean))];
+  const hasHistoryUnassigned = past.some((o) => o.items.some((i) => !(i.cook || i.owner)));
+  const historyHandsOf = (o: Order) => new Set(o.items.map((i) => i.cook || i.owner).filter(Boolean)).size;
+  const shownPast = past.filter((o) => {
+    if (historyScope !== "全部" && o.status !== historyScope) return false;
+    if (historyWho !== "全部" && o.orderedBy !== historyWho) return false;
+    if (historyCook === "还没分人" && !o.items.some((i) => !(i.cook || i.owner))) return false;
+    if (historyCook !== "全部" && historyCook !== "还没分人" && !o.items.some((i) => (i.cook || i.owner) === historyCook)) return false;
+    if (historyNote !== "全部" && ((o.note ?? "").trim() !== "" || o.items.some((i) => (i.note ?? "").trim() !== "")) !== (historyNote === "有备注")) return false;
+    if (historyWhen !== "全部" && (o.mealDate >= weekStart) !== (historyWhen === "近7天")) return false;
+    if (historySize !== "全部" && (o.items.length <= 1) !== (historySize === "就一道")) return false;
+    if (historyHands !== "全部" && (historyHandsOf(o) <= 1) !== (historyHands === "一个人做")) return false;
+    if (historyMeal !== "全部" && o.meal !== historyMeal) return false;
+    const q = historyQuery.trim();
+    return !q || [o.orderedBy, o.meal, o.note, ...o.items.flatMap((i) => [i.dishName, i.cook, i.owner, i.note])].some((x) => x?.includes(q));
+  });
 
   if (past.length === 0) {
     return (
@@ -4382,8 +5983,209 @@ function HistoryTab({
         </Reveal>
       </div>
 
+      {weekEaten.length > 0 && (
+        <Reveal>
+          <section aria-label="近7天吃过" className="mt-5 rounded-[24px] bg-card p-5 shadow-sm ring-1 ring-line">
+            <h3 className="text-xl font-extrabold tracking-tight">近7天吃过</h3>
+            <p className="mt-1 text-sm font-bold text-dim">
+              {weekEaten.length}顿 · {weekDishes.length}道菜，排后面几天的菜先避开这些
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {weekDishes.map(([name, count]) => (
+                <span key={name} className="rounded-full bg-soft px-3 py-1.5 text-base font-semibold">
+                  {name}{count > 1 ? ` ×${count}` : ""}
+                </span>
+              ))}
+            </div>
+            {weekCooks.length > 0 && (
+              <p className="mt-3 text-sm font-medium text-dim">
+                这周下厨：{weekCooks.map(([name, count]) => `${name}${count}道`).join("、")}
+              </p>
+            )}
+          </section>
+        </Reveal>
+      )}
+
+      {past.length > 1 && (
+        <div className="mt-5">
+          <PillGroup
+            label="看记录的范围"
+            layoutId="history-scope-pill"
+            options={["全部", "开饭了", "已取消"]}
+            value={historyScope}
+            labelOf={(opt) => `${opt} ${opt === "全部" ? past.length : past.filter((o) => o.status === opt).length}顿`}
+            onChange={setHistoryScope}
+          />
+        </div>
+      )}
+      {[...new Set(past.map((o) => o.orderedBy).filter(Boolean))].length > 1 && (
+        <div className="mt-3">
+          <PillGroup
+            label="按谁点的看记录"
+            layoutId="history-who-pill"
+            options={["全部", ...[...new Set(past.map((o) => o.orderedBy).filter(Boolean))]]}
+            value={historyWho}
+            labelOf={(opt) =>
+              `${opt === data.user.name ? "你" : opt} ${opt === "全部" ? past.length : past.filter((o) => o.orderedBy === opt).length}顿`
+            }
+            onChange={setHistoryWho}
+          />
+        </div>
+      )}
+      {historyCookNames.length + (hasHistoryUnassigned ? 1 : 0) > 1 && (
+        <div className="mt-3">
+          <PillGroup
+            label="按谁做的看记录"
+            layoutId="history-cook-pill"
+            options={["全部", ...historyCookNames, ...(hasHistoryUnassigned ? ["还没分人"] : [])]}
+            value={historyCook}
+            labelOf={(opt) =>
+              `${opt === data.user.name ? "你" : opt} ${
+                opt === "全部"
+                  ? past.length
+                  : opt === "还没分人"
+                    ? past.filter((o) => o.items.some((i) => !(i.cook || i.owner))).length
+                    : past.filter((o) => o.items.some((i) => (i.cook || i.owner) === opt)).length
+              }顿`
+            }
+            onChange={setHistoryCook}
+          />
+        </div>
+      )}
+      {past.some((o) => (o.note ?? "").trim() !== "" || o.items.some((i) => (i.note ?? "").trim() !== "")) &&
+        past.some((o) => (o.note ?? "").trim() === "" && o.items.every((i) => (i.note ?? "").trim() === "")) && (
+        <div className="mt-3">
+          <PillGroup
+            label="看记录的有没备注"
+            layoutId="history-note-pill"
+            options={["全部", "有备注", "没备注"]}
+            value={historyNote}
+            labelOf={(opt) =>
+              `${opt} ${
+                opt === "全部"
+                  ? past.length
+                  : past.filter(
+                      (o) =>
+                        ((o.note ?? "").trim() !== "" || o.items.some((i) => (i.note ?? "").trim() !== "")) ===
+                        (opt === "有备注"),
+                    ).length
+              }顿`
+            }
+            onChange={setHistoryNote}
+          />
+        </div>
+      )}
+      {past.some((o) => o.mealDate >= weekStart) && past.some((o) => o.mealDate < weekStart) && (
+        <div className="mt-3">
+          <PillGroup
+            label="按什么时候吃的看记录"
+            layoutId="history-when-pill"
+            options={["全部", "近7天", "7天以前"]}
+            value={historyWhen}
+            labelOf={(opt) =>
+              `${opt} ${opt === "全部" ? past.length : past.filter((o) => (o.mealDate >= weekStart) === (opt === "近7天")).length}顿`
+            }
+            onChange={setHistoryWhen}
+          />
+        </div>
+      )}
+      {past.some((o) => o.items.length <= 1) && past.some((o) => o.items.length > 1) && (
+        <div className="mt-3">
+          <PillGroup
+            label="看记录有几道菜"
+            layoutId="history-size-pill"
+            options={["全部", "就一道", "两道以上"]}
+            value={historySize}
+            labelOf={(opt) =>
+              `${opt} ${opt === "全部" ? past.length : past.filter((o) => (o.items.length <= 1) === (opt === "就一道")).length}顿`
+            }
+            onChange={setHistorySize}
+          />
+        </div>
+      )}
+      {past.some((o) => historyHandsOf(o) <= 1) && past.some((o) => historyHandsOf(o) > 1) && (
+        <div className="mt-3">
+          <PillGroup
+            label="看记录是几个人做"
+            layoutId="history-hands-pill"
+            options={["全部", "一个人做", "多人分担"]}
+            value={historyHands}
+            labelOf={(opt) =>
+              `${opt} ${
+                opt === "全部"
+                  ? past.length
+                  : past.filter((o) => (historyHandsOf(o) <= 1) === (opt === "一个人做")).length
+              }顿`
+            }
+            onChange={setHistoryHands}
+          />
+        </div>
+      )}
+      {[...new Set(past.map((o) => o.meal))].length > 1 && (
+        <div className="mt-3">
+          <PillGroup
+            label="按哪一餐看记录"
+            layoutId="history-meal-pill"
+            options={["全部", ...MEALS.filter((m) => past.some((o) => o.meal === m))]}
+            value={historyMeal}
+            labelOf={(opt) =>
+              `${opt} ${opt === "全部" ? past.length : past.filter((o) => o.meal === opt).length}顿`
+            }
+            onChange={setHistoryMeal}
+          />
+        </div>
+      )}
+      {past.length > 3 && (
+        <input
+          aria-label="搜吃过的记录"
+          placeholder="搜菜名、备注、谁点的或谁做的"
+          value={historyQuery}
+          onChange={(e) => setHistoryQuery(e.target.value)}
+          className={`${inputCls} mt-5 w-full`}
+        />
+      )}
+      {shownPast.length === 0 && (
+        <p className="mt-4 text-sm font-medium text-dim">
+          {historyQuery.trim()
+            ? `没找到和「${historyQuery.trim()}」有关的记录。`
+            : historyMeal !== "全部"
+              ? `没有${historyMeal}的${historyScope === "全部" ? "" : historyScope}记录。`
+            : historyHands !== "全部"
+              ? `没有${historyHands}的${historyScope === "全部" ? "" : historyScope}记录。`
+            : historySize !== "全部"
+              ? `没有${historySize}的${historyScope === "全部" ? "" : historyScope}记录。`
+            : historyWhen !== "全部"
+              ? `没有${historyWhen}的${historyScope === "全部" ? "" : historyScope}记录。`
+              : historyNote !== "全部"
+              ? `没有${historyNote}的${historyScope === "全部" ? "" : historyScope}记录。`
+              : historyCook === "还没分人"
+                ? `没有还没分人的${historyScope === "全部" ? "" : historyScope}记录，都有人做了。`
+                : historyCook !== "全部"
+                  ? `没有${historyCook === data.user.name ? "你" : historyCook}做的${historyScope === "全部" ? "" : historyScope}记录。`
+                  : historyWho !== "全部"
+                    ? `没有${historyWho === data.user.name ? "你" : historyWho}点的${historyScope === "全部" ? "" : historyScope}记录。`
+                    : `还没有${historyScope}的记录。`}
+          <button
+            type="button"
+            onClick={() => {
+              setHistoryQuery("");
+              setHistoryScope("全部");
+              setHistoryWho("全部");
+              setHistoryCook("全部");
+              setHistoryNote("全部");
+              setHistoryWhen("全部");
+              setHistorySize("全部");
+              setHistoryHands("全部");
+              setHistoryMeal("全部");
+            }}
+            className="ml-2 min-h-11 cursor-pointer font-bold text-ink underline"
+          >
+            看全部{past.length}顿
+          </button>
+        </p>
+      )}
       <div className="mt-5 space-y-4">
-        {past.map((o, oi) => (
+        {shownPast.map((o, oi) => (
           <Reveal key={o.id} delay={Math.min(oi, 4) * 0.05}>
             <section
               aria-label={`${dateLabel(o.mealDate)}${o.meal}记录`}
@@ -4401,6 +6203,9 @@ function HistoryTab({
               <p className="mt-3 text-lg font-semibold leading-relaxed">
                 {o.items.map((i) => `${i.dishName}${i.qty > 1 ? `×${i.qty}` : ""}`).join("、")}
               </p>
+              {o.status === "开饭了" && o.items.length > 0 && (
+                <p className="mt-1 text-sm font-medium text-dim">谁做的：{cookSummary(o)}</p>
+              )}
               {o.items.some((i) => dishImage(i.image, i.dishName)) && (
                 <div className="mt-3 flex flex-wrap gap-2">
                   {o.items
@@ -4441,7 +6246,7 @@ function HistoryTab({
                 <Btn onClick={() => reorder(o)} className="px-5 py-2.5 text-base">
                   再来一单
                 </Btn>
-                {o.status === "开饭了" && o.items.some((i) => i.dishId == null) && (
+                {o.status === "开饭了" && unlinked(o).length > 0 && (
                   <Btn
                     variant="outline"
                     disabled={collect.isPending}

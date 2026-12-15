@@ -1,0 +1,3 @@
+ALTER TABLE wishes ADD COLUMN claimed_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE wishes ADD COLUMN claimed_by_id INTEGER;
+ALTER TABLE wishes ADD COLUMN claimed_at INTEGER;

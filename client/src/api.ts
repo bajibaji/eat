@@ -46,6 +46,15 @@ export type Wish = {
   createdAt: string;
 };
 
+export type WishHistory = {
+  id: number;
+  name: string;
+  category: Category;
+  createdBy: string;
+  claimedBy: string;
+  claimedAt: string;
+};
+
 export type Order = {
   id: number;
   mealDate: string;
@@ -65,6 +74,7 @@ export type SessionUser = {
   name: string;
   isOwner: boolean;
   isSiteOwner: boolean;
+  tasteNote?: string;
   hasAiKey: boolean;
   aiKeyHint: string;
 };
@@ -82,6 +92,7 @@ export type Member = {
   isOwner: boolean;
   isSiteOwner: boolean;
   isMe: boolean;
+  tasteNote?: string;
 };
 
 export type Session = { user: SessionUser; family: FamilyInfo | null; members: Member[] };
@@ -90,6 +101,7 @@ export type State = {
   dishes: Dish[];
   orders: Order[];
   wishes: Wish[];
+  wishHistory?: WishHistory[];
   family: FamilyInfo | null;
   members: Member[];
   user: SessionUser;
@@ -182,10 +194,16 @@ export const auth = {
 export const api = {
   getState: () => rpc<State>("getState"),
   addDish: (args: DishInput) => rpc<{ id: number }>("addDish", args),
-  addDishes: (args: { dishes: DishInput[]; ownerId?: number | null; owner?: string }) =>
-    rpc<{ added: string[]; skipped: string[]; failed: string[] }>("addDishes", args),
+  addDishes: (args: {
+    dishes: DishInput[];
+    ownerId?: number | null;
+    owner?: string;
+    fromOrderItems?: { itemId: number; name: string }[];
+  }) => rpc<{ added: string[]; skipped: string[]; failed: string[]; linked?: number }>("addDishes", args),
   updateDish: (args: DishInput & { id: number }) => rpc<{ ok: true }>("updateDish", args),
   deleteDish: (args: { id: number }) => rpc<{ ok: true }>("deleteDish", args),
+  mergeDish: (args: { keepId: number; dropId: number }) =>
+    rpc<{ ok: true; keepId: number; name: string }>("mergeDish", args),
   toggleFavorite: (args: { id: number; favorite: boolean }) => rpc<{ ok: true }>("toggleFavorite", args),
   placeOrder: (args: {
     mealDate: string;
@@ -212,7 +230,7 @@ export const api = {
   deleteOrder: (args: { id: number }) => rpc<{ ok: true }>("deleteOrder", args),
   toggleIngredient: (args: { orderId: number; ingredient: string; checked: boolean }) =>
     rpc<{ ok: true }>("toggleIngredient", args),
-  updateMe: (args: { name: string }) => rpc<{ ok: true }>("updateMe", args),
+  updateMe: (args: { name: string; tasteNote?: string }) => rpc<{ ok: true }>("updateMe", args),
   setAiKey: (args: { key: string }) =>
     rpc<{ ok: true; hasAiKey: boolean; aiKeyHint: string }>("setAiKey", args),
   createFamily: (args: { name: string }) => rpc<{ ok: true }>("createFamily", args),

@@ -1,0 +1,1 @@
+ALTER TABLE users ADD COLUMN taste_note TEXT NOT NULL DEFAULT '';
