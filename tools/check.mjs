@@ -145,6 +145,89 @@ if (migFiles.length === 0) {
   ok(`迁移文件命名规范（${migFiles.length} 个）`);
 }
 
+const updatesFile = path.join(root, "client", "src", "updates.ts");
+const UPDATE_BANNED_WORDS = [
+  "Worker",
+  "D1",
+  "SQL",
+  "API",
+  "JSON",
+  "cookie",
+  "HttpOnly",
+  "PR",
+  "commit",
+  "npm",
+  "wrangler",
+  "getState",
+  "wishes",
+  "ROADMAP",
+  "HANDOFF",
+  "SKILL",
+  ".claude",
+  "token",
+  "Key",
+  "bug",
+  "debug",
+  "迁移",
+  "索引",
+  "约束",
+  "冒烟",
+  "接口",
+  "静态资源",
+  "缓存",
+  "流式",
+  "按需加载",
+  "webp",
+  "部署",
+  "脚本",
+  "配置",
+  "内部包",
+  "一键",
+  "无缝",
+  "丝滑",
+  "赋能",
+  "闭环",
+  "极致",
+];
+if (!fs.existsSync(updatesFile)) {
+  bad("更新公告文案口吻检查未执行", "找不到 client/src/updates.ts");
+} else {
+  const updatesText = fs.readFileSync(updatesFile, "utf8");
+  const marks = [...updatesText.matchAll(/version:\s*"([^"]+)"/g)].map((m) => ({ version: m[1], pos: m.index }));
+  const toneHits = [];
+  let changedBlocks = 0;
+  for (let i = 0; i < marks.length; i++) {
+    const start = marks[i].pos;
+    const end = i + 1 < marks.length ? marks[i + 1].pos : updatesText.length;
+    const chunk = updatesText.slice(start, end);
+    const ci = chunk.indexOf("changed:");
+    if (ci === -1) continue;
+    changedBlocks++;
+    const arr = chunk.slice(ci);
+    const endBracket = arr.indexOf("],");
+    const content = endBracket === -1 ? arr : arr.slice(0, endBracket);
+    const strings = [...content.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => x[1]);
+    for (const s of strings) {
+      for (const w of UPDATE_BANNED_WORDS) {
+        const ascii = /^[A-Za-z0-9_.]+$/.test(w);
+        let hit = false;
+        if (ascii) {
+          const escaped = w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          hit = new RegExp(`(^|[^A-Za-z0-9_])${escaped}([^A-Za-z0-9_]|$)`, "i").test(s);
+        } else {
+          hit = s.includes(w);
+        }
+        if (hit) toneHits.push(`${marks[i].version} 出现「${w}」：${s.slice(0, 36)}…`);
+      }
+    }
+  }
+  if (toneHits.length === 0) {
+    ok(`更新公告文案口吻（${changedBlocks} 条 changed 无行话、无 AI 腔）`);
+  } else {
+    bad(`更新公告里出现太专业或 AI 味的词（${toneHits.length} 处），请改成家里人能看懂、俏皮些的说法`, toneHits.join("\n"));
+  }
+}
+
 const tracked = spawnSync("git", ["ls-files"], { cwd: root, encoding: "utf8" });
 if (tracked.status === 0) {
   const list = new Set(tracked.stdout.split(/\r?\n/).filter(Boolean));

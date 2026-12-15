@@ -67,7 +67,9 @@ npm run check
 
 检查项：源码零注释扫描、`worker.js` 语法检查、`tsc --noEmit` 类型检查、`package.json` 与
 `wrangler.jsonc` 配置校验、`public/index.html` 引用的构建资源齐全、迁移文件命名规范、
-`bun.lock` 与 `.dev.vars` 未被 git 跟踪。GitHub Actions 也会在每次 push / PR 时自动跑
+更新公告文案口吻检查（`client/src/updates.ts` 每条 changed 不能出现开发行话、营销腔词，
+公告是写给家里人看的，要俏皮、说人话）、`bun.lock` 与 `.dev.vars` 未被 git 跟踪。
+GitHub Actions 也会在每次 push / PR 时自动跑
 （`.github/workflows/check.yml`）。需要批量去注释时可用 `node tools/strip-comments.mjs <文件…>`。
 
 ## 部署

@@ -165,6 +165,8 @@
   - 新增项目技能 `.claude/skills/eat-ui-ux/SKILL.md`：把 Obsidian 知识库（Tidwell 渐进呈现/视觉层级/降噪、Ender 表单认知负荷、human-centered-design、pitfall-ui-ux-perf）的原则 + 本次「筛选胶囊墙」教训 + 面向内置 AI（DeepSeek）代操作的设计约束，固化成改 UI 前必读、改后自检的清单（含「首屏能看到内容」「sticky 不超过搜索+2 行」「筛选标签不写数字」「≥44px 触控区」「改完跑 check/build 并预览截图」）。
   - 验证：本地预览（点菜页、菜谱页、筛选抽屉开关与交互、无 console 报错）、`npm run check` 9 项全过、`npm run build:app` 成功。updates.ts 追加 v32 公告（含去数字与五页统一）。
 
+  - 后续补丁（同日）：用户指出公告是写给家里人看的，不能太专业、要有俏皮劲、去 AI 味——遂把 `client/src/updates.ts` 全部 24 条公告的 changed 重写为家常口吻（去掉 Worker、D1、迁移、索引、PR、commit、cookie、npm、部署、接口、缓存、流式、一键、闭环等行话与营销腔），asked 保留用户原话；`tools/check.mjs` 新增第 10 项静态门「更新公告文案口吻」：按 version 分块取 changed 字符串，命中黑名单词（Worker/D1/SQL/API/PR/cookie/npm/wrangler/迁移/索引/冒烟/接口/缓存/流式/部署/脚本/配置/一键/无缝/丝滑/赋能/闭环等，英文按词边界、中文直接包含）即失败并打印版本与上下文；README 检查项说明同步。验证：`npm run check` 10 项全过（24 条 changed 无行话）、`npm run build:app` 成功；这条规则同步写进 `.claude/skills/eat-ui-ux/SKILL.md` 的交付纪律。
+
 ## 建议的下一轮顺序
 
 1. ~~完成阶段零：线上迁移 + 推送 + 线上冒烟验证~~（v28 已完成：迁移改自愈补齐、线上冒烟已实测）。

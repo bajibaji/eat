@@ -74,8 +74,16 @@ Tidwell：尺寸、字重、对比度、留白四要素，让视线 0.1 秒内�
 - 想吃清单：筛选胶囊去掉数字。
 - 全局 `PillGroup` 的 `labelOf` 不再拼计数。
 
+## 公告文案口吻（硬规则，静态检查会拦）
+
+`client/src/updates.ts` 的 `changed` 是给家里人看的，不是 changelog：
+- 说人话、俏皮一点、像家人聊天；每条讲「以前哪儿别扭 → 现在哪儿舒服」，不用解释技术实现。
+- 禁止开发行话与 AI 腔词：Worker、D1、SQL、API、PR、commit、npm、cookie、迁移、索引、冒烟、接口、缓存、流式、部署、脚本、配置、一键、无缝、丝滑、赋能、闭环、极致……（完整词表在 `tools/check.mjs` 的 `UPDATE_BANNED_WORDS`）。
+- `asked` 保留用户当时提需求的原话，可以做口语化整理但不强制；检查只扫 `changed`。
+- 改完公告跑 `npm run check`，第 10 项「更新公告文案口吻」不过就得继续改。
+
 ## 交付纪律
 
 - 源码严禁注释（`npm run check` 会扫 `client/src`、`worker.js`、`migrations` 等）。
-- 改完界面后同步 `client/src/updates.ts` 公告与 `ROADMAP.md`，并 `npm run build:app` 重新生成 `public/`（构建后会删旧 hash 文件，用 `git checkout -- public/assets` 恢复旧文件、只保留新 hash 文件与 `public/index.html` 变更）。
+- 改完界面后同步 `client/src/updates.ts` 公告（按上面口吻规则）与 `ROADMAP.md`，并 `npm run build:app` 重新生成 `public/`（构建后会删旧 hash 文件，用 `git checkout -- public/assets` 恢复旧文件、只保留新 hash 文件与 `public/index.html` 变更）。
 - 不主动 git commit / push，等用户明确说「提交并推送」。
