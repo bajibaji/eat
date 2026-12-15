@@ -42,7 +42,6 @@ import { DISH_IMAGES, dishIcon } from "./dishImages";
 import {
   AuroraBackground,
   Magnet,
-  ParallaxLayer,
   Reveal,
   SplitText,
   TiltedSpotlightCard,
@@ -2109,6 +2108,7 @@ function OrderTab({
   const [recBatch, setRecBatch] = useState(0);
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
+  const [wishOpen, setWishOpen] = useState(false);
   const reduce = useReducedMotion();
   const queryClient = useQueryClient();
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["state"] });
@@ -2374,36 +2374,38 @@ function OrderTab({
     return `${days}天前吃过`;
   };
   const pickRandom = () => {
-    const all: Omit<CartItem, "qty" | "note">[] = data.dishes.map((d) => ({
-      key: `dish-${d.id}`,
-      dishId: d.id,
-      name: d.name,
-      minutes: d.minutes,
-    }));
+    if (data.dishes.length === 0) {
+      setNotice("家里菜谱还是空的，先让会做的人加几道菜。");
+      return;
+    }
     const taken = new Set([
       ...cart.map((c) => c.name),
       ...todayPending.flatMap((o) => o.items.map((i) => i.dishName)),
     ]);
-    const fresh = all.filter((d) => !taken.has(d.name));
-    const notRecent = fresh.filter((d) => {
-      const dish = data.dishes.find((x) => x.id === d.dishId);
-      const label = dish ? eatenLabel(dish) : "";
-      return label === "" || label.endsWith("天前吃过") && parseInt(label) > 3;
-    });
-    const pool = notRecent.length > 0 ? notRecent : fresh.length > 0 ? fresh : all;
-    const pick = pool[Math.floor(Math.random() * pool.length)];
-    if (pick) {
-      addToCart(pick);
-      setNotice(
-        notRecent.length > 0
-          ? `随便来一道：${pick.name}，已加入点单（避开了今天已点和近3天吃过的）。`
-          : fresh.length > 0
-            ? `随便来一道：${pick.name}，已加入点单（避开了今天已点和点单里有的）。`
-          : `随便来一道：${pick.name}，已加入点单（家里菜今天都点过了）。`,
-      );
-    } else {
-      setNotice("家里菜谱还是空的，先让会做的人加几道菜。");
+    const pool = (list: Dish[]) => {
+      const fresh = list.filter((d) => !taken.has(d.name));
+      const notRecent = fresh.filter((d) => {
+        const label = eatenLabel(d);
+        return label === "" || (label.endsWith("天前吃过") && parseInt(label) > 3);
+      });
+      return notRecent.length > 0 ? notRecent : fresh.length > 0 ? fresh : list;
+    };
+    const pickOne = (list: Dish[]) => {
+      const p = pool(list);
+      return p[Math.floor(Math.random() * p.length)];
+    };
+    const picks: Dish[] = [];
+    for (const c of ["荤菜", "素菜", "汤"] as Category[]) {
+      const one = pickOne(data.dishes.filter((d) => d.category === c));
+      if (one) picks.push(one);
     }
+    if (picks.length === 0) {
+      picks.push(...[...data.dishes].sort(() => Math.random() - 0.5).slice(0, 2));
+    }
+    for (const p of picks) {
+      addToCart({ key: `dish-${p.id}`, dishId: p.id, name: p.name, minutes: p.minutes });
+    }
+    setNotice(`帮你配了一桌：${picks.map((p) => p.name).join("、")}，已加入点单，不想要哪道点掉它就行。`);
   };
 
   const qtyOf = (key: string) => cart.find((c) => c.key === key)?.qty ?? 0;
@@ -2434,46 +2436,25 @@ function OrderTab({
         style={reduce ? undefined : { scale: heroScale, y: heroY, opacity: heroOpacity }}
         className="mt-4"
       >
-        <AuroraBackground className="rounded-[28px] bg-gradient-to-br from-[#8b5cf6] via-tomato to-[#4c1d95] shadow-[0_24px_44px_-18px_rgba(108,43,217,0.75)]">
-          <ParallaxLayer className="absolute -right-3 -top-8 select-none text-[150px] font-extrabold leading-none text-white/10">
-            饭
-          </ParallaxLayer>
-          <HeroBowl className="absolute -right-5 top-7 size-40" />
-          <div className="relative px-5 py-5 text-white">
-            <motion.p
-              initial={reduce ? false : { y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ type: "spring", stiffness: 260, damping: 24 }}
-              className="text-sm font-bold tracking-wide text-white/85"
-            >
-              今天 · {defaultMeal()} · 点家人的拿手菜
-            </motion.p>
-            <h1 className="mt-2 text-4xl font-extrabold leading-tight tracking-tight">
-              <SplitText text="这顿吃什么？" delay={0.08} />
-            </h1>
-            <motion.p
-              initial={reduce ? false : { y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ type: "spring", stiffness: 260, damping: 24, delay: 0.35 }}
-              className="mt-2 text-base font-medium text-white/90"
-            >
-              挑几道想吃的，等家人回应。
-            </motion.p>
-            <motion.div
-              initial={reduce ? false : { y: 14 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ type: "spring", stiffness: 260, damping: 24, delay: 0.45 }}
-              className="mt-5 flex flex-wrap items-center gap-3"
-            >
-              <Magnet padding={50} magnetStrength={2.5}>
-                <Btn variant="white" onClick={pickRandom} className="px-5 py-2.5 text-base">
-                  随便来一道
-                </Btn>
-              </Magnet>
-              <span className="rounded-full bg-white/20 px-3.5 py-1.5 text-sm font-bold text-white backdrop-blur">
-                拿手菜 {data.dishes.length} 道
-              </span>
-            </motion.div>
+        <AuroraBackground className="rounded-[24px] bg-gradient-to-br from-[#8b5cf6] via-tomato to-[#4c1d95] shadow-[0_20px_40px_-18px_rgba(108,43,217,0.7)]">
+          <HeroBowl className="absolute -right-4 -top-5 size-28" />
+          <div className="relative flex items-center justify-between gap-3 px-4 py-3.5 text-white">
+            <div className="min-w-0">
+              <p className="text-xs font-bold tracking-wide text-white/85">
+                今天 · {defaultMeal()} · 拿手菜 {data.dishes.length} 道
+              </p>
+              <h1 className="mt-0.5 text-2xl font-extrabold leading-tight tracking-tight">这顿吃什么？</h1>
+            </div>
+            <Magnet padding={50} magnetStrength={2.5}>
+              <Btn
+                variant="white"
+                ariaLabel="帮我配一桌"
+                onClick={pickRandom}
+                className="min-h-11 shrink-0 px-4 py-2 text-sm"
+              >
+                帮我配一桌
+              </Btn>
+            </Magnet>
           </div>
         </AuroraBackground>
       </motion.div>
@@ -2614,80 +2595,45 @@ function OrderTab({
           >
             {data.dishes.length > 0 ? `清空筛选，看全部${data.dishes.length}道` : "清空筛选"}
           </Btn>
-          {discovered.length === 0 && (
-            <p className="mt-3 text-sm font-medium text-dim">也可以在下面写进想吃清单，等家人认领。</p>
-          )}
+          <div className="mt-3">
+            <Btn
+              variant="outline"
+              ariaLabel="去想吃清单许愿"
+              onClick={() => setWishOpen(true)}
+              className="min-h-11 px-5 py-2.5 text-sm"
+            >
+              去想吃清单许愿
+            </Btn>
+          </div>
         </div>
       )}
 
-      {discovered.length > 0 && (
-        <>
-          <SectionHead title={discoveryTitle} sub="想吃就加心愿，等家人认领" />
-          <ul className="mt-4 space-y-2.5">
-            {shownDiscovered.map(({ c, key }) => {
-              const wished = wishKeys.has(dishKey(c.name));
-              const img = dishImage(undefined, c.name);
-              return (
-                <li key={key}>
-                  <div className="flex items-center gap-3 rounded-[20px] bg-card p-3 shadow-sm ring-1 ring-line">
-                    {img ? (
-                      <img
-                        src={img}
-                        alt={`${c.name}成品图`}
-                        loading="lazy"
-                        decoding="async"
-                        className="size-12 shrink-0 rounded-2xl object-cover ring-1 ring-line"
-                      />
-                    ) : (
-                      <span
-                        aria-hidden
-                        className="flex size-12 shrink-0 items-center justify-center rounded-2xl text-2xl"
-                        style={{ backgroundColor: CAT_STYLE[c.category].bg }}
-                      >
-                        {dishIcon(c.name, c.category)}
-                      </span>
-                    )}
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-base font-extrabold">{c.name}</span>
-                      <span className="block truncate text-sm font-medium text-dim">
-                        {c.category} · 约{c.minutes}分钟
-                      </span>
-                    </span>
-                    <Btn
-                      variant={wished ? "soft" : "outline"}
-                      ariaLabel={wished ? `${c.name}已在想吃清单` : `想吃${c.name}`}
-                      disabled={wished || addWish.isPending}
-                      onClick={() => addWish.mutate({ name: c.name, category: c.category })}
-                      className="min-h-11 shrink-0 px-4 py-2 text-sm"
-                    >
-                      {wished ? "已许愿" : "＋ 想吃"}
-                    </Btn>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-          {recPaged && (
-            <Btn
-              variant="soft"
-              ariaLabel="家常推荐换一批"
-              onClick={() => setRecBatch((b) => b + 1)}
-              className="mt-3 min-h-11 w-full px-4 py-2.5 text-sm"
-            >
-              换一批（共{discovered.length}道还没人会做）
-            </Btn>
-          )}
-        </>
-      )}
-
       {home.length === 0 && discovered.length === 0 && query.trim() === "" && cat === "全部" && ownerValue === "all" && (
-        <p className="py-12 text-center text-lg font-medium text-dim">没找到这道菜，可以在下面写进想吃清单。</p>
+        <p className="py-12 text-center text-lg font-medium text-dim">家里还没有拿手菜，先在菜谱里加几道，或者去想吃清单许个愿。</p>
       )}
 
       <Reveal className="mt-8">
-        <div className="rounded-[24px] bg-card p-5 shadow-sm ring-1 ring-line">
-          <h2 className="text-xl font-extrabold tracking-tight">想吃清单</h2>
-          <p className="mt-1 text-sm font-medium leading-relaxed text-dim">
+        <button
+          type="button"
+          onClick={() => setWishOpen(true)}
+          aria-label="打开想吃清单"
+          className="flex w-full cursor-pointer items-center gap-3 rounded-[24px] bg-card p-4 text-left shadow-sm ring-1 ring-line"
+        >
+          <span className="min-w-0 flex-1">
+            <span className="block text-lg font-extrabold tracking-tight">想吃清单</span>
+            <span className="mt-0.5 block truncate text-sm font-medium text-dim">
+              {data.wishes.length > 0
+                ? `${data.wishes.length} 道等认领 · 写个家里没人会做的菜`
+                : "家里没人会做的菜写进来，会做的家人点「我会做」"}
+            </span>
+          </span>
+          <span className="shrink-0 rounded-full bg-soft px-4 py-2.5 text-sm font-bold text-tomato">打开 →</span>
+        </button>
+      </Reveal>
+
+      <Sheet open={wishOpen} onClose={() => setWishOpen(false)} title="想吃清单">
+        <div className="space-y-4 pb-2">
+          <p className="text-sm font-medium leading-relaxed text-dim">
             家里还没人会做的菜写在这里；会做的家人点「我会做」，就进他的拿手菜。
           </p>
           {data.wishes.length > 0 && (
@@ -2858,6 +2804,7 @@ function OrderTab({
                       onClick={() => {
                         addToCart({ key: `dish-${known.id}`, dishId: known.id, name: known.name, minutes: known.minutes });
                         setNotice(`已加入点单：${known.name}${known.owner ? `，等${known.owner}回应` : "，等家人接手"}。`);
+                        setWishOpen(false);
                       }}
                       className="min-h-11 shrink-0 px-3.5 py-2 text-sm"
                     >
@@ -2956,6 +2903,7 @@ function OrderTab({
                           onClick={() => {
                             addToCart({ key: `dish-${dish.id}`, dishId: dish.id, name: dish.name, minutes: dish.minutes });
                             setNotice(`已加入点单：${dish.name}${dish.owner ? `，等${dish.owner}回应` : ""}。`);
+                            setWishOpen(false);
                           }}
                           className="min-h-11 shrink-0 px-3.5 py-2 text-sm"
                         >
@@ -2968,8 +2916,70 @@ function OrderTab({
               </ul>
             </div>
           )}
+          {discovered.length > 0 && (
+            <div>
+              <h3 className="text-sm font-extrabold text-dim">
+                {discoveryTitle}
+                <span className="ml-2 font-medium">点「想吃」放进清单，等家人认领</span>
+              </h3>
+              <ul className="mt-2 space-y-2">
+                {shownDiscovered.map(({ c, key }) => {
+                  const wished = wishKeys.has(dishKey(c.name));
+                  const img = dishImage(undefined, c.name);
+                  return (
+                    <li key={key}>
+                      <div className="flex items-center gap-3 rounded-[20px] bg-soft p-3">
+                        {img ? (
+                          <img
+                            src={img}
+                            alt={`${c.name}成品图`}
+                            loading="lazy"
+                            decoding="async"
+                            className="size-12 shrink-0 rounded-2xl object-cover ring-1 ring-line"
+                          />
+                        ) : (
+                          <span
+                            aria-hidden
+                            className="flex size-12 shrink-0 items-center justify-center rounded-2xl text-2xl"
+                            style={{ backgroundColor: CAT_STYLE[c.category].bg }}
+                          >
+                            {dishIcon(c.name, c.category)}
+                          </span>
+                        )}
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-base font-extrabold">{c.name}</span>
+                          <span className="block truncate text-sm font-medium text-dim">
+                            {c.category} · 约{c.minutes}分钟
+                          </span>
+                        </span>
+                        <Btn
+                          variant={wished ? "soft" : "outline"}
+                          ariaLabel={wished ? `${c.name}已在想吃清单` : `想吃${c.name}`}
+                          disabled={wished || addWish.isPending}
+                          onClick={() => addWish.mutate({ name: c.name, category: c.category })}
+                          className="min-h-11 shrink-0 px-4 py-2 text-sm"
+                        >
+                          {wished ? "已许愿" : "＋ 想吃"}
+                        </Btn>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+              {recPaged && (
+                <Btn
+                  variant="soft"
+                  ariaLabel="家常推荐换一批"
+                  onClick={() => setRecBatch((b) => b + 1)}
+                  className="mt-3 min-h-11 w-full px-4 py-2.5 text-sm"
+                >
+                  换一批（共{discovered.length}道还没人会做）
+                </Btn>
+              )}
+            </div>
+          )}
         </div>
-      </Reveal>
+      </Sheet>
 
       <Sheet
         open={filterOpen}
