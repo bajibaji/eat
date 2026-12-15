@@ -1,7 +1,7 @@
 # 家庭点餐后续路线：剩余未做的阶段
 
 更新日期：2026年12月15日
-当前基线：v34 点菜页菜卡片紧凑化（2026-12-15，压矮卡片高度，一屏多看几道菜）
+当前基线：v35 许愿接上 AI 改代码（2026-12-15，许愿 PR 触发 wish 工作流 / 本机 eat-wish 技能）
 
 这份文档记录已经完成的范围、还没做的阶段、优先级和验收要点，方便下次接手时直接继续。
 
@@ -175,6 +175,12 @@
   - 验证：`npm run check` 10 项全过（含公告口吻 25 条）；临时本地库（携带 `DEEPSEEK_API_KEY=test` + `AI_BASE_URL` 指向本地 mock SSE 服务）全量冒烟全部通过（新增/更新 6 条 AI 权限断言：站长家成员 200 共享、别家账号 403 `need_ai_key`、`/api/me` `siteAi` 正确）；mock 端到端验证 addDish/placeOrder/updateMe/多动作/纯聊天/第二轮总结、自动配图链路与图片家庭可见性；更新 `tools/smoke.mjs` 适配新权限语义。updates.ts 追加 v33 公告。
 
 - 2026-12-15（v34，本轮）：点菜页菜卡片紧凑化（用户反馈「菜谱的显示有点太长，高度太高了」，澄清指「点菜界面的菜谱」）。DishCard：封面图 h-28→h-20（112→80px）、无图 emoji text-6xl→text-5xl、内容区 p-3.5→p-2.5、菜名与meta/食材的间距 mt-1→mt-0.5、meta 行 truncate、食材 line-clamp-2→line-clamp-1、「＋ 点它」按钮 min-h-12→min-h-11、展开区/底部间距 pt-3→pt-2。卡片高度由 270px 降到约 217px（约省 20%），展开做法与加减份数步进器仍正常。验证：本地预览实测卡片高度与展开/点菜交互、`npm run check` 全过、`npm run build:app` 成功。updates.ts 追加 v34 公告。
+
+- 2026-12-15（v35，本轮）：许愿 → 改代码衔接（用户问「软件里的 AI 能直接修改 UI 吗」：站内 AI 只有家庭数据动作白名单，改不了界面代码；按此前的方案走「许愿 PR → AI 读愿望改代码」）。
+  - 新增 `.github/workflows/wish.yml`：`pull_request: opened`，只认标题以「愿望：」开头、head 分支以 `feedback/` 开头、同仓库的 PR；仓库 secrets 配了 `CLAUDE_CODE_OAUTH_TOKEN` 或 `ANTHROPIC_API_KEY` 才跑，都没配时只打 notice 跳过不报红；跑 `anthropics/claude-code-action@v1`（`github_token: secrets.GITHUB_TOKEN` 免装 Claude GitHub App，`--max-turns 80`，`--allowedTools` 放行 npm check/build、git 提交推送、gh pr comment/view），prompt 要求先读 README/ROADMAP/`.claude/skills/eat-ui-ux/SKILL.md`，零注释，跑 `npm run check` 和 `npm run build:app` 后 `git checkout -- public/assets`，追加 updates.ts 公告与 ROADMAP，中文提交信息推回同一条 PR 分支并 `gh pr comment` 留言；说不清/做不到只留言不改代码；不动 main、不合并 PR。
+  - 新增项目技能 `.claude/skills/eat-wish/SKILL.md`：本机 Claude Code 说「处理许愿」时用 `gh pr list --search "愿望 in:title"` 找打开的愿望 PR，`gh pr checkout` 切到分支，按 eat-ui-ux 的规矩改完、check/build、push 回本分支、`gh pr comment` 留言后切回 main；不合并 PR。
+  - 「许愿」弹窗说明与完成文案补一句会由 AI 照着改；README 许愿章节补充两条衔接路径与 secret 说明。
+  - 验证：wish.yml YAML 解析通过；`gh pr list --search "愿望 in:title"` 语法实测可用；`npm run check` 10 项全过、`npm run build:app` 成功。仓库当前 Actions secrets 为 0，线上自动改代码要等站长在 GitHub 仓库配好 AI 密钥（`claude setup-token` 生成 `CLAUDE_CODE_OAUTH_TOKEN` 或 `ANTHROPIC_API_KEY`）后生效；本机 eat-wish 技能不依赖 secret，随时可用。
 
 ## 建议的下一轮顺序
 

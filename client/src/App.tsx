@@ -1126,7 +1126,7 @@ function FeedbackSheet({ open, onClose, page }: { open: boolean; onClose: () => 
           <>
             <p className="text-base font-medium text-ink">
               愿望提交好了，已经在 eat 仓库自动生成 PR{phase.prNumber > 0 ? ` #${phase.prNumber}` : ""}，成了一条
-              具体的工作事项，不用再去 GitHub 点什么。
+              具体的工作事项；AI 会照着这条愿望去改好界面和功能，改完会在 PR 里回你。
             </p>
             <a
               href={phase.prUrl}
@@ -1150,7 +1150,7 @@ function FeedbackSheet({ open, onClose, page }: { open: boolean; onClose: () => 
           <>
             <p className="text-base font-medium text-dim">
               想要什么新东西、哪里用着不顺手，写下来点提交愿望，就会自动变成 eat 仓库里的一条 PR
-              工作事项，不用跳去 GitHub、不用再登录。
+              工作事项，AI 会照着去改好，不用跳去 GitHub、不用再登录。
             </p>
             <div>
               <label htmlFor="fb-title" className="mb-1.5 block text-base font-bold">
