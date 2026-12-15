@@ -1950,133 +1950,112 @@ function DishCard({
   const c = CAT_STYLE[category];
   const [imgOk, setImgOk] = useState(true);
   const showImg = Boolean(image) && imgOk;
+  const meta = [
+    minutes > 0 ? `约${minutes}分钟` : "",
+    spice > 0 ? SPICE[spice] : "",
+    extraMeta ?? "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <Reveal delay={Math.min(index % 6, 5) * 0.05} className="h-full">
-      <TiltedSpotlightCard className="rounded-[24px] bg-card shadow-[0_10px_28px_-16px_rgba(30,16,54,0.35)] ring-1 ring-line">
-        <div className="flex h-full flex-col">
-          <button
-            type="button"
-            aria-expanded={open}
-            aria-label={`${name}做法`}
-            onClick={onToggleOpen}
-            className="relative block h-20 w-full cursor-pointer overflow-hidden text-left"
-            style={{ backgroundColor: c.bg }}
-          >
-            {showImg ? (
-              <img
-                src={image}
-                alt={`${name}成品图`}
-                loading="lazy" decoding="async"
-                onError={() => setImgOk(false)}
-                className="absolute inset-0 h-full w-full object-cover"
-              />
-            ) : (
-              <span
-                aria-hidden
-                className="absolute inset-0 flex items-center justify-center text-5xl"
-                style={{ filter: "saturate(0.9)" }}
-              >
-                {dishIcon(name, category)}
-              </span>
-            )}
-            {tag && (
-              <span className="absolute right-3 top-3 rounded-full bg-white/85 px-2.5 py-0.5 text-xs font-bold text-tomato-deep">
-                {tag}
-              </span>
-            )}
-            {spice > 0 && (
-              <span className="absolute bottom-3 right-3 rounded-full bg-white/85 px-2.5 py-0.5 text-xs font-bold text-tomato-deep">
-                {SPICE[spice]}
-              </span>
-            )}
-          </button>
+      <TiltedSpotlightCard className="rounded-[20px] bg-card shadow-[0_10px_28px_-16px_rgba(30,16,54,0.35)] ring-1 ring-line">
+        <div>
+          <div className="flex items-center gap-2.5 p-2">
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-label={`${name}做法`}
+              onClick={onToggleOpen}
+              className="relative flex size-12 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-[14px] text-2xl"
+              style={{ backgroundColor: c.bg }}
+            >
+              {showImg ? (
+                <img
+                  src={image}
+                  alt={`${name}成品图`}
+                  loading="lazy" decoding="async"
+                  onError={() => setImgOk(false)}
+                  className="absolute inset-0 h-full w-full object-cover"
+                />
+              ) : (
+                <span aria-hidden style={{ filter: "saturate(0.9)" }}>
+                  {dishIcon(name, category)}
+                </span>
+              )}
+            </button>
 
-          <div className="flex flex-1 flex-col p-2.5">
-            <div className="flex items-start justify-between gap-1">
-              <button
-                type="button"
-                aria-expanded={open}
-                aria-label={`${name}做法`}
-                onClick={onToggleOpen}
-                className="min-w-0 flex-1 cursor-pointer text-left"
-              >
-                <span
-                  className={`block font-extrabold leading-tight tracking-tight ${
-                    name.length > 6 ? "text-lg" : "text-xl"
-                  }`}
-                >
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-label={`${name}做法`}
+              onClick={onToggleOpen}
+              className="min-h-11 min-w-0 flex-1 cursor-pointer py-0.5 text-left"
+            >
+              <span className="flex items-center gap-1.5">
+                <span className={`truncate font-extrabold leading-tight tracking-tight ${name.length > 6 ? "text-base" : "text-lg"}`}>
                   {name}
                 </span>
-                <span className="mt-0.5 block truncate text-sm font-medium text-dim">
-                  {category}
-                  {minutes > 0 ? ` · 约${minutes}分钟` : ""}
-                  {extraMeta ? ` · ${extraMeta}` : ""}
-                </span>
-                {ingredients && (
-                  <span className="mt-0.5 line-clamp-1 block text-sm leading-snug text-dim">{ingredients}</span>
+                {tag && (
+                  <span className="shrink-0 rounded-full bg-soft px-2 py-0.5 text-xs font-bold text-tomato-deep">
+                    {tag}
+                  </span>
                 )}
-              </button>
-              <motion.button
-                type="button"
-                aria-expanded={open}
-                aria-label={open ? `收起${name}做法` : `展开${name}做法`}
-                onClick={onToggleOpen}
-                whileTap={{ scale: 0.9 }}
-                transition={springTap}
-                className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-soft text-base font-bold text-tomato"
-              >
-                <span aria-hidden className={`inline-block transition-transform ${open ? "rotate-180" : ""}`}>
+                <span
+                  aria-hidden
+                  className={`shrink-0 text-xs leading-none text-dim transition-transform ${open ? "rotate-180" : ""}`}
+                >
                   ▾
                 </span>
-              </motion.button>
-            </div>
+              </span>
+              {meta && <span className="mt-0.5 block truncate text-xs font-medium text-dim">{meta}</span>}
+            </button>
 
-            <Expand open={open}>
-              <div className="mt-2 border-t border-line pt-2">
-                <RecipeSteps ingredients={ingredients} steps={steps} />
-              </div>
-            </Expand>
-
-            <div className="mt-auto pt-2">
-              {qty > 0 ? (
-                <motion.div
-                  key="stepper"
-                  initial={{ scale: 0.9 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ type: "spring", stiffness: 460, damping: 26 }}
-                  className="flex items-center justify-between gap-1 rounded-full bg-soft p-1"
+            {qty > 0 ? (
+              <motion.div
+                key="stepper"
+                initial={{ scale: 0.9 }}
+                animate={{ opacity: 1, scale: 1 }}
+                transition={{ type: "spring", stiffness: 460, damping: 26 }}
+                className="flex shrink-0 items-center rounded-full bg-soft p-1"
+              >
+                <Btn
+                  variant="outline"
+                  ariaLabel={`${name}少一份`}
+                  onClick={() => onQty(qty - 1)}
+                  className="size-11 shrink-0 text-lg"
                 >
-                  <Btn
-                    variant="outline"
-                    ariaLabel={`${name}少一份`}
-                    onClick={() => onQty(qty - 1)}
-                    className="size-11 shrink-0 text-lg"
-                  >
-                    −
-                  </Btn>
-                  <span className="text-base font-extrabold">已点 {qty}</span>
-                  <Btn
-                    ariaLabel={`${name}多一份`}
-                    onClick={() => onQty(Math.min(9, qty + 1))}
-                    className="size-11 shrink-0 text-lg"
-                  >
-                    ＋
-                  </Btn>
-                </motion.div>
-              ) : (
-                <motion.div
-                  key="add"
-                  initial={{ scale: 0.9 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ type: "spring", stiffness: 460, damping: 26 }}
+                  −
+                </Btn>
+                <span className="min-w-6 text-center text-base font-extrabold">{qty}</span>
+                <Btn
+                  ariaLabel={`${name}多一份`}
+                  onClick={() => onQty(Math.min(9, qty + 1))}
+                  className="size-11 shrink-0 text-lg"
                 >
-                  <Btn ariaLabel={`点${name}`} onClick={onAdd} className="min-h-11 w-full py-2 text-base">
-                    ＋ 点它
-                  </Btn>
-                </motion.div>
-              )}
-            </div>
+                  ＋
+                </Btn>
+              </motion.div>
+            ) : (
+              <motion.div
+                key="add"
+                initial={{ scale: 0.9 }}
+                animate={{ opacity: 1, scale: 1 }}
+                transition={{ type: "spring", stiffness: 460, damping: 26 }}
+                className="shrink-0"
+              >
+                <Btn ariaLabel={`点${name}`} onClick={onAdd} className="min-h-11 px-4 py-2 text-sm">
+                  ＋ 点它
+                </Btn>
+              </motion.div>
+            )}
           </div>
+
+          <Expand open={open}>
+            <div className="border-t border-line px-3 pb-3 pt-2">
+              <RecipeSteps ingredients={ingredients} steps={steps} />
+            </div>
+          </Expand>
         </div>
       </TiltedSpotlightCard>
     </Reveal>
@@ -2574,7 +2553,7 @@ function OrderTab({
       {groups.map((g) => (
         <Fragment key={g.key}>
           <SectionHead title={g.title} sub={`${g.list.length} 道`} />
-          <ul className="mt-4 grid grid-cols-2 items-stretch gap-3">
+          <ul className="mt-4 grid grid-cols-1 gap-2">
             {g.list.map((d, i) => {
               const key = `dish-${d.id}`;
               return (
