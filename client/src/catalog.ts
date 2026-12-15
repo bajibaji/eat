@@ -1,6 +1,6 @@
 export type CatalogDish = {
   name: string;
-  category: "荤菜" | "素菜" | "汤" | "主食" | "凉菜" | "甜品" | "饮料" | "锅物";
+  category: "荤菜" | "素菜" | "汤" | "主食" | "凉菜" | "甜品" | "饮料" | "锅物" | "小吃";
   ingredients: string;
   steps: string;
   minutes: number;
@@ -128,6 +128,12 @@ const EXTRA: CatalogDish[] = [
   { name: "中式豆乳火锅", category: "锅物", ingredients: "无糖豆浆、豆腐、娃娃菜、金针菇、香菇、虾滑、葱花", steps: "豆浆加水烧开，放香菇煮出香味。\n下豆腐、娃娃菜、金针菇煮5分钟。\n挤入虾滑煮到浮起，撒葱花。", minutes: 25, spice: 0, aliases: ["豆乳火锅", "豆浆火锅"] },
   { name: "韩式部队锅", category: "锅物", ingredients: "午餐肉、香肠、年糕、泡面、泡菜、豆腐、芝士片、韩式辣酱、生抽", steps: "锅底铺泡菜和韩式辣酱，加生抽调匀。\n码上午餐肉香肠年糕豆腐，加水到八分满。\n大火煮开下泡面煮3分钟，盖芝士片化开。", minutes: 25, spice: 2, aliases: ["部队锅", "部队火锅"] },
   { name: "羊蝎子火锅", category: "锅物", ingredients: "羊蝎子、白萝卜、洋葱、姜、八角、桂皮、干辣椒、豆瓣酱", steps: "羊蝎子冷水下锅焯水。\n姜蒜八角桂皮干辣椒爆香，下豆瓣酱炒出红油，加羊蝎子和热水炖90分钟。\n下洋葱白萝卜再炖15分钟，连锅上桌涮菜。", minutes: 100, spice: 2, aliases: ["羊蝎子", "羊蝎子锅"] },
+  { name: "煎饼果子", category: "小吃", ingredients: "面粉、鸡蛋、薄脆、甜面酱、葱花、香菜", steps: "面粉加水调成面糊，摊成薄饼。\n打蛋摊开，撒葱花香菜，刷甜面酱。\n放薄脆对折卷起，趁热吃。", minutes: 15, spice: 0, aliases: ["煎饼"] },
+  { name: "肉夹馍", category: "小吃", ingredients: "五花肉、白吉馍、姜、八角、桂皮、青椒", steps: "五花肉加姜八角桂皮炖80分钟到软烂。\n捞出剁碎，拌一点肉汤和青椒末。\n白吉馍烙热从中间切开，夹满肉馅。", minutes: 90, spice: 0, aliases: ["腊汁肉夹馍"] },
+  { name: "凉皮", category: "小吃", ingredients: "凉皮、面筋、黄瓜、蒜、醋、生抽、辣椒油", steps: "凉皮切条，面筋切块。\n黄瓜切丝，蒜水加醋生抽调汁。\n全部拌匀，淋辣椒油。", minutes: 15, spice: 1, aliases: ["拌凉皮"] },
+  { name: "烤冷面", category: "小吃", ingredients: "冷面片、鸡蛋、香肠、洋葱、甜面酱、醋、糖", steps: "冷面片小火煎软，打入鸡蛋摊匀。\n翻面刷甜面酱，放香肠洋葱。\n淋一点醋糖水，卷起切段。", minutes: 10, spice: 0 },
+  { name: "臭豆腐", category: "小吃", ingredients: "臭豆腐、蒜、辣椒油、葱花、生抽、香菜", steps: "臭豆腐沥干，下油锅炸到外酥。\n蒜末生抽辣椒油调汁。\n浇在豆腐上，撒葱花香菜。", minutes: 15, spice: 2, aliases: ["炸臭豆腐"] },
+  { name: "炸鸡米花", category: "小吃", ingredients: "鸡胸肉、面粉、淀粉、鸡蛋、面包糠、椒盐", steps: "鸡胸切小块，加盐料酒腌15分钟。\n裹面粉蛋液面包糠。\n中火炸到金黄捞出，撒椒盐。", minutes: 20, spice: 1, aliases: ["鸡米花", "炸鸡块"] },
 ];
 
 export const RECIPE_LIBRARY: CatalogDish[] = [...CATALOG, ...EXTRA];

@@ -82,11 +82,13 @@ const MEAT = /肉|鸡|鸭|鱼|虾|蟹|牛|羊|猪|排骨|翅|腿|蛋|肠|肚|肝
 const DRINK = /饮料|饮品|果汁|奶茶|豆浆|咖啡|酸梅汤|柠檬水|柠檬茶|蜂蜜水|汽水|橙汁|西瓜汁|椰汁|雪碧|可乐|红茶|绿茶|花茶/;
 const DESSERT = /甜品|甜点|蛋糕|布丁|双皮奶|奶昔|糖水|西米露|杨枝甘露|银耳|龟苓膏|绿豆沙|红豆沙|糍粑|拔丝|蛋挞|冰淇淋|雪糕|慕斯|泡芙|汤圆|元宵|八宝粥|桃胶/;
 const POT = /火锅|焖锅|干锅|锅物|部队锅|羊蝎子|锅底/;
+const SNACK = /小吃|肉夹馍|凉皮|烤冷面|煎饼果子|手抓饼|灌饼|臭豆腐|炸串|关东煮|鸡米花|驴打滚|鸡蛋仔/;
 
 export function guessCategory(name: string): Category {
   if (DRINK.test(name) && !MEAT.test(name)) return "饮料";
   if (DESSERT.test(name)) return "甜品";
   if (POT.test(name)) return "锅物";
+  if (SNACK.test(name)) return "小吃";
   if (STAPLE.test(name)) return "主食";
   if (SOUP.test(name)) return "汤";
   if (COLD.test(name)) return "凉菜";
