@@ -122,16 +122,9 @@ npx wrangler deploy
 Worker 用 `GITHUB_TOKEN` 在本仓库建一个 `feedback/…` 分支、写一个 Markdown 文件、
 开一条标题为「愿望：…」的 PR。提交的人不用跳 GitHub、不用登录，提交完当场拿到 PR 链接。
 
-许愿 PR 开出来后可以自动交给 AI 改代码：
-
-- `.github/workflows/wish.yml`：只认标题以「愿望：」开头、head 分支以 `feedback/` 开头的同仓库 PR，`opened` 时触发。
-  仓库 Actions secrets 里配 `CLAUDE_CODE_OAUTH_TOKEN`（本地 Claude Code 跑 `claude setup-token` 生成）
-  或 `ANTHROPIC_API_KEY` 就会用 `anthropics/claude-code-action@v1` 读愿望、按 `.claude/skills/eat-ui-ux/SKILL.md`
-  的规矩改代码、跑 `npm run check` 和 `npm run build:app`、把改动推回同一条 PR 分支并留言；
-  两个都没配时只发一条 notice 提示然后跳过（不报红）。工作流传 `github_token: GITHUB_TOKEN`，不用装 Claude GitHub App。
-- 本地也可以在 Claude Code 里说「处理许愿」：项目技能 `.claude/skills/eat-wish/SKILL.md` 用 `gh` 把同样的流程走一遍
-  （`gh pr list --search "愿望 in:title"` 找打开的愿望 PR → `gh pr checkout` → 改代码 → check/build → push 回原分支 → `gh pr comment` 留言 → 切回 main）。
-  两条路都只把改动推到愿望 PR 分支，不合并，等你看过再合并。
+许愿 PR 开出来后，可以在 Claude Code 里说「处理许愿」，用项目技能 `.claude/skills/eat-wish/SKILL.md` 把它改成代码：
+用 `gh` 把同样的流程走一遍（`gh pr list --search "愿望 in:title"` 找打开的愿望 PR → `gh pr checkout` → 按 `.claude/skills/eat-ui-ux/SKILL.md` 的规矩改代码 → check/build → push 回原分支 → `gh pr comment` 留言 → 切回 main）。
+只把改动推到愿望 PR 分支，不合并，等你看过再合并。
 
 ## AI 菜谱
 

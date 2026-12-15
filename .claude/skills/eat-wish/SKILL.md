@@ -7,7 +7,7 @@ description: 处理应用里「许愿」提交的愿望 PR（bajibaji/eat 仓库
 
 家里人点应用里的「许愿」后，Worker 会在 GitHub 仓库 `bajibaji/eat` 从 `main` 开一条 `feedback/<时间>-<随机>` 分支、写一个 `feedback/*.md`，并开一条标题以 `愿望：` 开头的 PR。
 
-仓库里的 `.github/workflows/wish.yml` 在配好 AI 密钥（`ANTHROPIC_API_KEY` 或 `CLAUDE_CODE_OAUTH_TOKEN`）时会自动处理愿望 PR；没配或想在本机处理时，用这个技能手动走一遍：
+用这个技能手动走一遍：
 
 ## 步骤
 

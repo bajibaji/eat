@@ -1,7 +1,7 @@
 # 家庭点餐后续路线：剩余未做的阶段
 
 更新日期：2026年12月15日
-当前基线：v35 许愿接上 AI 改代码（2026-12-15，许愿 PR 触发 wish 工作流 / 本机 eat-wish 技能）
+当前基线：v35 许愿接上 AI 改代码（2026-12-15，本机 eat-wish 技能；线上自动改代码的 wish 工作流已按要求移除）
 
 这份文档记录已经完成的范围、还没做的阶段、优先级和验收要点，方便下次接手时直接继续。
 
@@ -181,6 +181,7 @@
   - 新增项目技能 `.claude/skills/eat-wish/SKILL.md`：本机 Claude Code 说「处理许愿」时用 `gh pr list --search "愿望 in:title"` 找打开的愿望 PR，`gh pr checkout` 切到分支，按 eat-ui-ux 的规矩改完、check/build、push 回本分支、`gh pr comment` 留言后切回 main；不合并 PR。
   - 「许愿」弹窗说明与完成文案补一句会由 AI 照着改；README 许愿章节补充两条衔接路径与 secret 说明。
   - 验证：wish.yml YAML 解析通过；`gh pr list --search "愿望 in:title"` 语法实测可用；`npm run check` 10 项全过、`npm run build:app` 成功。仓库当前 Actions secrets 为 0，线上自动改代码要等站长在 GitHub 仓库配好 AI 密钥（`claude setup-token` 生成 `CLAUDE_CODE_OAUTH_TOKEN` 或 `ANTHROPIC_API_KEY`）后生效；本机 eat-wish 技能不依赖 secret，随时可用。
+  - 后续调整（同日）：站长没有 Claude 订阅/API 密钥，按用户要求删掉线上的 `.github/workflows/wish.yml`，只保留本机 eat-wish 技能这条路；README、eat-wish 技能说明同步去掉 wish 工作流相关内容。
 
 ## 建议的下一轮顺序
 
