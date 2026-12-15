@@ -56,6 +56,10 @@
   --cat-staple-fg: #c2570a;
   --cat-cold-bg: #d3f2e4;
   --cat-cold-fg: #0e7c5f;
+  --cat-dessert-bg: #ffe0ec;
+  --cat-dessert-fg: #b4235f;
+  --cat-drink-bg: #d6f1f7;
+  --cat-drink-fg: #0b6e8a;
 }
 
 :root[data-theme="dark"] {
@@ -81,6 +85,10 @@
   --cat-staple-fg: #ffb35c;
   --cat-cold-bg: #10382f;
   --cat-cold-fg: #5fd8b8;
+  --cat-dessert-bg: #4a1c33;
+  --cat-dessert-fg: #ff9ec4;
+  --cat-drink-bg: #103a47;
+  --cat-drink-fg: #6fd6ef;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -107,6 +115,10 @@
     --cat-staple-fg: #ffb35c;
     --cat-cold-bg: #10382f;
     --cat-cold-fg: #5fd8b8;
+    --cat-dessert-bg: #4a1c33;
+    --cat-dessert-fg: #ff9ec4;
+    --cat-drink-bg: #103a47;
+    --cat-drink-fg: #6fd6ef;
   }
 }
 

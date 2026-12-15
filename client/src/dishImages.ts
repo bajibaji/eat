@@ -38,6 +38,8 @@ const ICON_RULES: [RegExp, string][] = [
   [/饺|馄饨|云吞|抄手|包子|烧麦/, "🥟"],
   [/炒饭|盖饭|米饭|饭/, "🍚"],
   [/粥/, "🥣"],
+  [/蛋糕|布丁|双皮奶|奶昔|慕斯|泡芙|蛋挞|甜品|甜点|西米露|杨枝甘露|冰淇淋|雪糕|糍粑|拔丝|银耳/, "🍰"],
+  [/果汁|奶茶|咖啡|豆浆|汽水|饮料|饮品|酸梅汤|柠檬水|柠檬茶|蜂蜜水/, "🥤"],
   [/汤|羹|煲/, "🍲"],
   [/饼/, "🥞"],
   [/凉拌|沙拉|拍黄瓜/, "🥗"],
@@ -65,6 +67,10 @@ export function dishIcon(name: string, category?: string): string {
       return "🍚";
     case "凉菜":
       return "🥗";
+    case "甜品":
+      return "🍰";
+    case "饮料":
+      return "🥤";
     default:
       return "🍽";
   }

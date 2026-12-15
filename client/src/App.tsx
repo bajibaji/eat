@@ -55,7 +55,7 @@ type Category = CatalogDish["category"];
 type Tab = "点菜" | "待做" | "菜谱" | "记录";
 type ThemePref = "auto" | "light" | "dark";
 
-const CATEGORIES: Category[] = ["荤菜", "素菜", "汤", "主食", "凉菜"];
+const CATEGORIES: Category[] = ["荤菜", "素菜", "汤", "主食", "凉菜", "甜品", "饮料"];
 
 const dishImageCache = new Map<string, string | undefined>();
 function dishImage(image: string | undefined, name: string): string | undefined {
@@ -81,6 +81,8 @@ const CAT_STYLE: Record<Category, { bg: string; fg: string }> = {
   汤: { bg: "var(--cat-soup-bg)", fg: "var(--cat-soup-fg)" },
   主食: { bg: "var(--cat-staple-bg)", fg: "var(--cat-staple-fg)" },
   凉菜: { bg: "var(--cat-cold-bg)", fg: "var(--cat-cold-fg)" },
+  甜品: { bg: "var(--cat-dessert-bg)", fg: "var(--cat-dessert-fg)" },
+  饮料: { bg: "var(--cat-drink-bg)", fg: "var(--cat-drink-fg)" },
 };
 
 type CartItem = {
