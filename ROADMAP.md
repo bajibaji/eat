@@ -1,7 +1,7 @@
 # 家庭点餐后续路线：剩余未做的阶段
 
 更新日期：2026年12月15日
-当前基线：v35 许愿接上 AI 改代码（2026-12-15，本机 eat-wish 技能；线上自动改代码的 wish 工作流已按要求移除）
+当前基线：v36 许愿只对站长家开放（2026-12-15；v35 许愿接上 AI 改代码，本机 eat-wish 技能，线上自动改代码的 wish 工作流已按要求移除）
 
 这份文档记录已经完成的范围、还没做的阶段、优先级和验收要点，方便下次接手时直接继续。
 
@@ -182,6 +182,8 @@
   - 「许愿」弹窗说明与完成文案补一句会由 AI 照着改；README 许愿章节补充两条衔接路径与 secret 说明。
   - 验证：wish.yml YAML 解析通过；`gh pr list --search "愿望 in:title"` 语法实测可用；`npm run check` 10 项全过、`npm run build:app` 成功。仓库当前 Actions secrets 为 0，线上自动改代码要等站长在 GitHub 仓库配好 AI 密钥（`claude setup-token` 生成 `CLAUDE_CODE_OAUTH_TOKEN` 或 `ANTHROPIC_API_KEY`）后生效；本机 eat-wish 技能不依赖 secret，随时可用。
   - 后续调整（同日）：站长没有 Claude 订阅/API 密钥，按用户要求删掉线上的 `.github/workflows/wish.yml`，只保留本机 eat-wish 技能这条路；README、eat-wish 技能说明同步去掉 wish 工作流相关内容。
+
+- 2026-12-15（v36，本轮）：许愿只对站长家开放（用户要求「主要是把许愿功能做好，这个许愿功能只有站长的家庭能用」）。`worker.js` 的 `handleFeedback` 增加 `user` 参数并在最前面用 `canUseSiteAi(env, user)` 判定（站长本人或与站长同一家庭），不满足返回 403 `{ok:false, code:"need_site_family"}`；`/api/feedback` 调用处传入当前用户。`App.tsx` 顶栏「许愿」按钮改为仅 `meUser.siteAi` 为真时渲染，别的家庭看不到入口。`tools/smoke.mjs` 补断言：别家账号许愿 403 `need_site_family`；站长家（站长与成员）空内容 400、非站长家 403。README 许愿章节注明权限；`updates.ts` 追加 v36 公告。
 
 ## 建议的下一轮顺序
 

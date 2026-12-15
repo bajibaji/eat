@@ -1978,7 +1978,17 @@ async function gh(token, path, init = {}) {
   return data;
 }
 
-async function handleFeedback(request, env) {
+async function handleFeedback(request, env, user) {
+  if (!(await canUseSiteAi(env, user))) {
+    return json(
+      {
+        ok: false,
+        code: "need_site_family",
+        error: "许愿只有站长家能用：别的家庭暂时还提不了，有事直接找站长说一声。",
+      },
+      403,
+    );
+  }
   let payload;
   try {
     payload = await request.json();
@@ -2085,7 +2095,7 @@ export default {
       if (request.method !== "POST") {
         return json({ ok: false, error: "这个接口只收 POST 提交。" }, 405);
       }
-      return handleFeedback(request, env);
+      return handleFeedback(request, env, user);
     }
     if (p === "/api/upload") return handleUpload(request, env, user);
     if (p.startsWith("/api/img/")) return handleImage(request, env, url, user);

@@ -118,6 +118,8 @@ npx wrangler deploy
 
 ## 许愿
 
+许愿只有站长家能用：顶栏「许愿」入口只对站长和站长家里的成员显示（按 `/api/me` 的 `siteAi` 判断，和站长家共用 AI 是同一批人）；别的家庭直接调 `/api/feedback` 返回 403 `{code: "need_site_family"}`。
+
 应用里点「许愿」，填愿望和细说，点「提交愿望」→ 页面 POST 到本站 `/api/feedback` →
 Worker 用 `GITHUB_TOKEN` 在本仓库建一个 `feedback/…` 分支、写一个 Markdown 文件、
 开一条标题为「愿望：…」的 PR。提交的人不用跳 GitHub、不用登录，提交完当场拿到 PR 链接。

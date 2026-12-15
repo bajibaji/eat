@@ -390,6 +390,13 @@ check("/api/me 返回 hasAiKey 与尾号", memberMe2.data?.user?.hasAiKey === tr
 const badKey = await member.action("setAiKey", { key: "short" });
 check("太短的 Key 400", badKey.status === 400, badKey);
 
+const memberFeedback = await member.post("/api/feedback", { title: "", body: "" });
+if (expectSharedAi) {
+  check("站长家成员许愿空内容 400", memberFeedback.status === 400, memberFeedback);
+} else {
+  check("非站长家成员许愿 403", memberFeedback.status === 403 && memberFeedback.data?.code === "need_site_family", memberFeedback);
+}
+
 if (ownerMe.data?.user?.isSiteOwner) {
   const ownerAi = await owner.fetch("/api/ai-recipe", {
     method: "POST",
@@ -559,13 +566,20 @@ await owner.action("deleteOrder", { id: mergeOrder.data?.id });
 await owner.action("deleteDish", { id: mergeKeep.data?.id });
 await owner.action("deleteDish", { id: mergeOtherOwner.data?.id });
 
+const otherFeedback = await other.post("/api/feedback", { title: "别家也来许愿", body: "试试行不行" });
+check("别家账号许愿 403 只有站长家能用", otherFeedback.status === 403 && otherFeedback.data?.code === "need_site_family", otherFeedback);
+
 const logout = await other.fetch("/api/logout", { method: "POST" });
 check("登出成功", logout.status === 200 && other.cookie === "", { cookie: other.cookie });
 const afterLogout = await other.action("getState");
 check("登出后接口 401", afterLogout.status === 401, afterLogout);
 
 const feedback = await owner.post("/api/feedback", { title: "", body: "" });
-check("许愿空内容 400", feedback.status === 400, feedback);
+if (expectSharedAi) {
+  check("站长家许愿空内容 400", feedback.status === 400, feedback);
+} else {
+  check("非站长家许愿 403", feedback.status === 403 && feedback.data?.code === "need_site_family", feedback);
+}
 
 const cleanup = await owner.action("deleteOrder", { id: ordered.data?.id });
 check("deleteOrder", cleanup.data?.ok === true, cleanup);

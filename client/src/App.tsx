@@ -666,14 +666,16 @@ function Main({ session }: { session: Session }) {
             >
               AI
             </Btn>
-            <Btn
-              variant="soft"
-              onClick={() => setFeedbackOpen(true)}
-              ariaLabel="许愿"
-              className="min-h-11 px-3 py-2 text-sm"
-            >
-              许愿
-            </Btn>
+            {meUser.siteAi && (
+              <Btn
+                variant="soft"
+                onClick={() => setFeedbackOpen(true)}
+                ariaLabel="许愿"
+                className="min-h-11 px-3 py-2 text-sm"
+              >
+                许愿
+              </Btn>
+            )}
             <motion.button
               type="button"
               aria-label={`深浅色切换，当前${{ auto: "自动", light: "浅色", dark: "深色" }[themePref]}，点按切换`}
