@@ -1,7 +1,7 @@
 # 家庭点餐后续路线：剩余未做的阶段
 
 更新日期：2026年12月15日
-当前基线：v33 全能 AI 助手（2026-12-15，站长家成员共用 DeepSeek、AI 对话直接执行全站操作、无图自动搜图配图）
+当前基线：v34 点菜页菜卡片紧凑化（2026-12-15，压矮卡片高度，一屏多看几道菜）
 
 这份文档记录已经完成的范围、还没做的阶段、优先级和验收要点，方便下次接手时直接继续。
 
@@ -173,6 +173,8 @@
   - 自动配图：`searchImageCandidate(query)` 并行请求 Openverse（`thumbnail || url`）与 Wikimedia Commons（`thumburl`，`filetype:bitmap`），`Promise.any` 取先返回的有效 https 图；`storeImageFromUrl` 校验 content-type 为 image/、字节 2000..6MB，存入 `env.IMAGES` KV（key `dish/img-<ts36>-<uuid8>`，metadata `{contentType, familyId}`），返回 `/api/img/...`。`aiSetDishImage`、`aiFillDishImages`（默认最多 3 道无图菜）、`autoDishImage` 负责写回 `dishes.image`。搜图失败（网络/无结果）静默降级为空图。本地验证：workerd 直连 openverse/wikimedia 超时（本机需代理），用本地 mock 图源验证下载→KV→`/api/img`→家庭可见/别家 404/未登录 401 全链路通过；线上 Cloudflare 直连外网可达。
   - 前端：`api.ts` 新增 `SessionUser.siteAi`、`AiActionEvent`，`aiRecipe` 改写为 `aiAgent(messages, onDelta, onAction)` 解析 `eatEvent`（action/final/error）并兼容旧 choices 累积；`App.tsx` 把 `AiRecipeSheet` 换成全局 `AiAgentSheet`（标题「AI 助手」，展示动作结果 ✓/✗ 条、去掉菜谱卡片与「发布到我家菜谱」按钮，每次动作成功触发 `onMutated`/`onKeyChanged` 刷新数据），`Main` 顶栏加醒目「AI」按钮并在全局渲染 Sheet，菜谱页「AI 写菜谱」按钮改为「AI 助手」并调 `onOpenAi`，移除 `publishAi`；「我的」页 AI 区按 `me.siteAi` 显示站长家共享说明或自己的 DeepSeek Key 输入。
   - 验证：`npm run check` 10 项全过（含公告口吻 25 条）；临时本地库（携带 `DEEPSEEK_API_KEY=test` + `AI_BASE_URL` 指向本地 mock SSE 服务）全量冒烟全部通过（新增/更新 6 条 AI 权限断言：站长家成员 200 共享、别家账号 403 `need_ai_key`、`/api/me` `siteAi` 正确）；mock 端到端验证 addDish/placeOrder/updateMe/多动作/纯聊天/第二轮总结、自动配图链路与图片家庭可见性；更新 `tools/smoke.mjs` 适配新权限语义。updates.ts 追加 v33 公告。
+
+- 2026-12-15（v34，本轮）：点菜页菜卡片紧凑化（用户反馈「菜谱的显示有点太长，高度太高了」，澄清指「点菜界面的菜谱」）。DishCard：封面图 h-28→h-20（112→80px）、无图 emoji text-6xl→text-5xl、内容区 p-3.5→p-2.5、菜名与meta/食材的间距 mt-1→mt-0.5、meta 行 truncate、食材 line-clamp-2→line-clamp-1、「＋ 点它」按钮 min-h-12→min-h-11、展开区/底部间距 pt-3→pt-2。卡片高度由 270px 降到约 217px（约省 20%），展开做法与加减份数步进器仍正常。验证：本地预览实测卡片高度与展开/点菜交互、`npm run check` 全过、`npm run build:app` 成功。updates.ts 追加 v34 公告。
 
 ## 建议的下一轮顺序
 

@@ -1957,7 +1957,7 @@ function DishCard({
             aria-expanded={open}
             aria-label={`${name}做法`}
             onClick={onToggleOpen}
-            className="relative block h-28 w-full cursor-pointer overflow-hidden text-left"
+            className="relative block h-20 w-full cursor-pointer overflow-hidden text-left"
             style={{ backgroundColor: c.bg }}
           >
             {showImg ? (
@@ -1971,7 +1971,7 @@ function DishCard({
             ) : (
               <span
                 aria-hidden
-                className="absolute inset-0 flex items-center justify-center text-6xl"
+                className="absolute inset-0 flex items-center justify-center text-5xl"
                 style={{ filter: "saturate(0.9)" }}
               >
                 {dishIcon(name, category)}
@@ -1989,7 +1989,7 @@ function DishCard({
             )}
           </button>
 
-          <div className="flex flex-1 flex-col p-3.5">
+          <div className="flex flex-1 flex-col p-2.5">
             <div className="flex items-start justify-between gap-1">
               <button
                 type="button"
@@ -2005,13 +2005,13 @@ function DishCard({
                 >
                   {name}
                 </span>
-                <span className="mt-1 block text-sm font-medium text-dim">
+                <span className="mt-0.5 block truncate text-sm font-medium text-dim">
                   {category}
                   {minutes > 0 ? ` · 约${minutes}分钟` : ""}
                   {extraMeta ? ` · ${extraMeta}` : ""}
                 </span>
                 {ingredients && (
-                  <span className="mt-1 line-clamp-2 block text-sm leading-snug text-dim">{ingredients}</span>
+                  <span className="mt-0.5 line-clamp-1 block text-sm leading-snug text-dim">{ingredients}</span>
                 )}
               </button>
               <motion.button
@@ -2030,12 +2030,12 @@ function DishCard({
             </div>
 
             <Expand open={open}>
-              <div className="mt-3 border-t border-line pt-3">
+              <div className="mt-2 border-t border-line pt-2">
                 <RecipeSteps ingredients={ingredients} steps={steps} />
               </div>
             </Expand>
 
-            <div className="mt-auto pt-3">
+            <div className="mt-auto pt-2">
               {qty > 0 ? (
                 <motion.div
                   key="stepper"
@@ -2068,7 +2068,7 @@ function DishCard({
                   animate={{ opacity: 1, scale: 1 }}
                   transition={{ type: "spring", stiffness: 460, damping: 26 }}
                 >
-                  <Btn ariaLabel={`点${name}`} onClick={onAdd} className="min-h-12 w-full py-2.5 text-base">
+                  <Btn ariaLabel={`点${name}`} onClick={onAdd} className="min-h-11 w-full py-2 text-base">
                     ＋ 点它
                   </Btn>
                 </motion.div>
