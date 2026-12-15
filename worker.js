@@ -3,7 +3,7 @@ const GH_REPO = "eat";
 const GH_BASE = "main";
 
 const MEALS = ["早餐", "午餐", "晚餐"];
-const CATEGORIES = ["荤菜", "素菜", "汤", "主食", "凉菜", "甜品", "饮料"];
+const CATEGORIES = ["荤菜", "素菜", "汤", "主食", "凉菜", "甜品", "饮料", "锅物"];
 const STATUSES = ["待做", "做着呢", "开饭了", "已取消"];
 
 class HttpError extends Error {
@@ -1300,7 +1300,7 @@ function aiAgentSystem(ctx) {
 【当前家庭数据】
 ${ctx}
 【可用动作】
-- addDish 加一道拿手菜。args: {"name":"菜名","category":"荤菜|素菜|汤|主食|凉菜|甜品|饮料","ingredients":"食材和用量，用「、」隔开","steps":"做法，一行一步，用换行分隔，3-6步，具体到火候和时间","minutes":整数分钟,"spice":0不辣 1微辣 2中辣 3很辣,"owner":"可选，做菜的人名或「未署名」，不写默认就是当前用户","imageQuery":"可选，给这道菜搜配图用的简短关键词"}
+- addDish 加一道拿手菜。args: {"name":"菜名","category":"荤菜|素菜|汤|主食|凉菜|甜品|饮料|锅物","ingredients":"食材和用量，用「、」隔开","steps":"做法，一行一步，用换行分隔，3-6步，具体到火候和时间","minutes":整数分钟,"spice":0不辣 1微辣 2中辣 3很辣,"owner":"可选，做菜的人名或「未署名」，不写默认就是当前用户","imageQuery":"可选，给这道菜搜配图用的简短关键词"}
 - addDishes 一次加多道。args: {"dishes":[同 addDish 的菜对象],"owner":"可选"}
 - updateDish 改一道已有的菜（改做法、改辣度、改用时、改名、换主人都算）。args 必须带上这道菜改完后的完整字段：{"id":菜品编号,"name":菜名,"category":分类,"ingredients":食材,"steps":做法,"minutes":分钟,"spice":辣度,"owner":"可选"}。没提到的字段从上面数据里照抄。
 - deleteDish 删一道菜。args: {"id":菜品编号}

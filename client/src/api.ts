@@ -1,5 +1,5 @@
 
-export type Category = "荤菜" | "素菜" | "汤" | "主食" | "凉菜" | "甜品" | "饮料";
+export type Category = "荤菜" | "素菜" | "汤" | "主食" | "凉菜" | "甜品" | "饮料" | "锅物";
 export type Meal = "早餐" | "午餐" | "晚餐";
 export type OrderStatus = "待做" | "做着呢" | "开饭了" | "已取消";
 
