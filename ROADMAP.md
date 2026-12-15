@@ -1,7 +1,7 @@
 # 家庭点餐后续路线：剩余未做的阶段
 
 更新日期：2026年12月15日
-当前基线：v41 菜品分类加锅物（2026-12-15，许愿 PR #5；v40 菜品分类加甜品和饮料；v39 帮我配一桌；v38 点菜页做减法改版；v37 菜卡片 64px 横排；v36 许愿只对站长家开放；v35 许愿接上 AI 改代码，本机 eat-wish 技能，线上自动改代码的 wish 工作流已按要求移除）
+当前基线：v42 菜品分类加小吃（2026-12-15，许愿 PR #6；v41 菜品分类加锅物；v40 菜品分类加甜品和饮料；v39 帮我配一桌；v38 点菜页做减法改版；v37 菜卡片 64px 横排；v36 许愿只对站长家开放；v35 许愿接上 AI 改代码，本机 eat-wish 技能，线上自动改代码的 wish 工作流已按要求移除）
 
 这份文档记录已经完成的范围、还没做的阶段、优先级和验收要点，方便下次接手时直接继续。
 
@@ -195,6 +195,8 @@
 
 - 2026-12-15（v41，本轮，许愿 PR #5）：处理愿望「分类再加一个锅物」。前后端分类枚举加「锅物」：`worker.js` 的 `CATEGORIES` 与 AI 提示里 addDish 的分类说明、`client/src/api.ts` 的 `Category`、`client/src/catalog.ts` 的 `CatalogDish.category`、`App.tsx` 的 `CATEGORIES` 与 `CAT_STYLE`；`theme.css` 三处补 `--cat-pot-bg/fg`（暖红）；`dishImages.ts` 的 `dishIcon` 补锅物图标（🍲，按名字含「火锅/锅」的规则已能命中）；`quickAdd.ts` 的 `guessCategory` 加锅物关键词（火锅/焖锅/干锅/锅物/部队锅/羊蝎子/锅底）。`catalog.ts` 的 EXTRA 末尾添五道锅物：筒骨火锅、三汁焖锅、中式豆乳火锅、韩式部队锅、羊蝎子火锅（含食材与做法）。`updates.ts` 追加 v41 公告。
   - 合并后 review 补丁：`dishIcon` 先匹配「牛|羊|猪…」会让「羊蝎子火锅」显示 🥩，在规则表前部补一条 `火锅|焖锅|部队锅|锅物|锅底 → 🍲`（放在「粥」之后），火锅类名字统一显示 🍲；`干锅花菜` 等既有菜仍走原规则不受影响。
+
+- 2026-12-15（v42，本轮，许愿 PR #6）：处理愿望「分类再加一个小吃」（「有些吃食算不上菜也算不上甜品」）。前后端分类枚举加「小吃」：`worker.js` 的 `CATEGORIES` 与 AI 提示里 addDish 的分类说明、`client/src/api.ts` 的 `Category`、`client/src/catalog.ts` 的 `CatalogDish.category`、`App.tsx` 的 `CATEGORIES` 与 `CAT_STYLE`；`theme.css` 三处补 `--cat-snack-bg/fg`（暖黄）；`dishImages.ts` 的 `ICON_RULES` 加小吃关键词（肉夹馍/凉皮/烤冷面/煎饼果子/手抓饼/灌饼/臭豆腐/炸串/关东煮/鸡米花/驴打滚/鸡蛋仔/小吃 → 🍢）并给 `dishIcon` 补「小吃」分支；`quickAdd.ts` 的 `guessCategory` 加小吃关键词（放在锅物之后、主食之前）。`catalog.ts` 的 EXTRA 末尾添六道小吃：煎饼果子、肉夹馍、凉皮、烤冷面、臭豆腐、炸鸡米花（含食材与做法）。`updates.ts` 追加 v42 公告。
 
 ## 建议的下一轮顺序
 
