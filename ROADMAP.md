@@ -194,6 +194,7 @@
 - 2026-12-15（v40，本轮，许愿 PR #4）：处理愿望「菜品分类里再加甜品和饮料」。前后端分类枚举加「甜品」「饮料」：`worker.js` 的 `CATEGORIES` 与 AI 提示里 addDish 的分类说明、`client/src/api.ts` 的 `Category`、`client/src/catalog.ts` 的 `CatalogDish.category`、`App.tsx` 的 `CATEGORIES` 与 `CAT_STYLE`；`theme.css` 三处（浅色 / 深色 / 跟随系统深色）补 `--cat-dessert-bg/fg`（粉）与 `--cat-drink-bg/fg`（青蓝）；`dishImages.ts` 的 `ICON_RULES` 与 `dishIcon` 补甜品（🍰）和饮料（🥤）图标；`quickAdd.ts` 的 `guessCategory` 加甜品/饮料关键词识别（饮料要先过 `!MEAT`，避免「可乐鸡翅」误判；甜品在汤/主食之前判断）。`catalog.ts` 的 EXTRA 末尾添 5 道甜品（银耳莲子羹、双皮奶、红糖糍粑、拔丝红薯、芒果西米露）和 5 道饮料（酸梅汤、柠檬蜂蜜水、西瓜汁、珍珠奶茶、原味豆浆），能在想吃推荐里直接「＋ 想吃」。`updates.ts` 追加 v40 公告。
 
 - 2026-12-15（v41，本轮，许愿 PR #5）：处理愿望「分类再加一个锅物」。前后端分类枚举加「锅物」：`worker.js` 的 `CATEGORIES` 与 AI 提示里 addDish 的分类说明、`client/src/api.ts` 的 `Category`、`client/src/catalog.ts` 的 `CatalogDish.category`、`App.tsx` 的 `CATEGORIES` 与 `CAT_STYLE`；`theme.css` 三处补 `--cat-pot-bg/fg`（暖红）；`dishImages.ts` 的 `dishIcon` 补锅物图标（🍲，按名字含「火锅/锅」的规则已能命中）；`quickAdd.ts` 的 `guessCategory` 加锅物关键词（火锅/焖锅/干锅/锅物/部队锅/羊蝎子/锅底）。`catalog.ts` 的 EXTRA 末尾添五道锅物：筒骨火锅、三汁焖锅、中式豆乳火锅、韩式部队锅、羊蝎子火锅（含食材与做法）。`updates.ts` 追加 v41 公告。
+  - 合并后 review 补丁：`dishIcon` 先匹配「牛|羊|猪…」会让「羊蝎子火锅」显示 🥩，在规则表前部补一条 `火锅|焖锅|部队锅|锅物|锅底 → 🍲`（放在「粥」之后），火锅类名字统一显示 🍲；`干锅花菜` 等既有菜仍走原规则不受影响。
 
 ## 建议的下一轮顺序
 
