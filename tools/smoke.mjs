@@ -354,13 +354,33 @@ check("别的家庭删不掉我们的菜", crossDish.status === 200);
 const stillThere = await owner.action("getState");
 check("我们的菜还在", stillThere.data?.dishes?.some((d) => d.id === added.data?.id), null);
 
+const expectSharedAi = Boolean(ownerMe.data?.user?.isSiteOwner);
+const otherAi = await other.fetch("/api/ai-recipe", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ messages: [{ role: "user", content: "来个下饭的" }] }),
+});
+const otherAiData = await otherAi.json().catch(() => null);
+check("别家账号没填自己的 Key 时 AI 403 need_ai_key", otherAi.status === 403 && otherAiData?.code === "need_ai_key", { status: otherAi.status, data: otherAiData });
+
 const memberAi = await member.fetch("/api/ai-recipe", {
   method: "POST",
   headers: { "content-type": "application/json" },
   body: JSON.stringify({ messages: [{ role: "user", content: "来个下饭的" }] }),
 });
-const memberAiData = await memberAi.json().catch(() => null);
-check("普通成员没填 key 时 AI 403 need_ai_key", memberAi.status === 403 && memberAiData?.code === "need_ai_key", { status: memberAi.status, data: memberAiData });
+const memberAiData = memberAi.status === 200 ? null : await memberAi.json().catch(() => null);
+if (expectSharedAi) {
+  check("站长家成员共用站长部署的 AI 额度（本地没配则 503 提示 DEEPSEEK）", memberAi.status === 200 || (memberAi.status === 503 && String(memberAiData?.error).includes("DEEPSEEK")), { status: memberAi.status, data: memberAiData });
+} else {
+  check("非站长家账号没填自己的 Key 时 AI 403 need_ai_key", memberAi.status === 403 && memberAiData?.code === "need_ai_key", { status: memberAi.status, data: memberAiData });
+}
+if (memberAi.status === 200) {
+  await memberAi.body?.cancel();
+}
+const memberSession = await member.me();
+check(`站长家成员 /api/me 的 siteAi 与站长身份一致（${expectSharedAi}）`, memberSession.data?.user?.siteAi === expectSharedAi, memberSession.data?.user);
+const otherSession = await other.me();
+check("别家账号 /api/me 带 siteAi=false", otherSession.data?.user?.siteAi === false, otherSession.data?.user);
 
 const setKey = await member.action("setAiKey", { key: "sk-test-1234567890abcd" });
 check("成员保存自己的 Key", setKey.data?.ok === true && setKey.data?.hasAiKey === true && setKey.data?.aiKeyHint === "…abcd", setKey);
@@ -376,7 +396,7 @@ if (ownerMe.data?.user?.isSiteOwner) {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ messages: [{ role: "user", content: "来个下饭的" }] }),
   });
-  const ownerAiData = await ownerAi.json().catch(() => null);
+  const ownerAiData = ownerAi.status === 200 ? null : await ownerAi.json().catch(() => null);
   const hasDeployedKey = ownerAi.status === 200;
   check("站长 AI 走部署密钥（本地没配则 503 提示 DEEPSEEK）", hasDeployedKey || (ownerAi.status === 503 && String(ownerAiData?.error).includes("DEEPSEEK")), { status: ownerAi.status, data: ownerAiData });
   if (hasDeployedKey) {

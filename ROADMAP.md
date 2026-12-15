@@ -1,7 +1,7 @@
 # 家庭点餐后续路线：剩余未做的阶段
 
 更新日期：2026年12月15日
-当前基线：v32 点菜页筛选收纳（2026-12-15，在 v31 唯一索引 `a0fa8cf` 之后按用户反馈收拾点菜页顶部筛选区）
+当前基线：v33 全能 AI 助手（2026-12-15，站长家成员共用 DeepSeek、AI 对话直接执行全站操作、无图自动搜图配图）
 
 这份文档记录已经完成的范围、还没做的阶段、优先级和验收要点，方便下次接手时直接继续。
 
@@ -166,6 +166,13 @@
   - 验证：本地预览（点菜页、菜谱页、筛选抽屉开关与交互、无 console 报错）、`npm run check` 9 项全过、`npm run build:app` 成功。updates.ts 追加 v32 公告（含去数字与五页统一）。
 
   - 后续补丁（同日）：用户指出公告是写给家里人看的，不能太专业、要有俏皮劲、去 AI 味——遂把 `client/src/updates.ts` 全部 24 条公告的 changed 重写为家常口吻（去掉 Worker、D1、迁移、索引、PR、commit、cookie、npm、部署、接口、缓存、流式、一键、闭环等行话与营销腔），asked 保留用户原话；`tools/check.mjs` 新增第 10 项静态门「更新公告文案口吻」：按 version 分块取 changed 字符串，命中黑名单词（Worker/D1/SQL/API/PR/cookie/npm/wrangler/迁移/索引/冒烟/接口/缓存/流式/部署/脚本/配置/一键/无缝/丝滑/赋能/闭环等，英文按词边界、中文直接包含）即失败并打印版本与上下文；README 检查项说明同步。验证：`npm run check` 10 项全过（24 条 changed 无行话）、`npm run build:app` 成功；这条规则同步写进 `.claude/skills/eat-ui-ux/SKILL.md` 的交付纪律。
+
+- 2026-12-15（v33，本轮）：全能 AI 助手 + 站长家成员共用 DeepSeek + 无图自动配图。
+  - 权限：新增 `canUseSiteAi(env, user)`，`sessionPayload().user` 增加 `siteAi` 字段——站长本人与同一家庭（`family_id` 等于站点 owner 的家庭）的成员为 true，其他家庭与无家庭账号为 false。`resolveAiKey`：`siteAi` 用户走 `env.DEEPSEEK_API_KEY || env.DEEPSEEK_APIKEY`（缺密钥 503 并给本地/线上两种提示）；其他账号走自己的 `user.aiKeyEnc`，没填返回 403 `code: "need_ai_key"`（文案说明只给站长家成员用、可填自己的 DeepSeek API Key）。
+  - Agent 循环：`handleAi`（路由仍 `/api/ai-recipe`）改为两轮执行。第一轮带 `aiAgentSystem(buildAiContext(env, user))`（系统提示注入今天日期、当前用户/家庭成员忌口、拿手菜清单（编号/菜名/分类/主人/用时/辣度/图片/收藏/点过次数/有无做法）、进行中订单及明细（主人/接单/做不了/做好没/备注）、最近 5 单、想吃清单），要求模型只输出 `{"reply":"...","actions":[{"action":"...","args":{...}}]}`；流式转发上游 SSE 的同时累积 content，结束后 `parseAiJson` 解析、`actions.slice(0,8)` 逐条由 `runAiAction` 调既有 `ACTIONS` 执行（白名单 `AI_ACTIONS` 17 个动作 + `setDishImage`/`fillDishImages` 两个搜图动作），每条结果作为 `data: {"eatEvent":{kind:"action",action,ok,message}}` 推给前端；全部执行完再发一次非流式请求把实际执行结果交给模型生成最终 `reply`（`kind:"final"`），最后 `[DONE]`。异常写 `kind:"error"`。`actionLabel` 为每个动作生成中文结果提示；`updateMe` 自动带上当前用户名；`addDish`/`addDishes` 成功后在图片为空时调用 `autoDishImage` 自动配图。
+  - 自动配图：`searchImageCandidate(query)` 并行请求 Openverse（`thumbnail || url`）与 Wikimedia Commons（`thumburl`，`filetype:bitmap`），`Promise.any` 取先返回的有效 https 图；`storeImageFromUrl` 校验 content-type 为 image/、字节 2000..6MB，存入 `env.IMAGES` KV（key `dish/img-<ts36>-<uuid8>`，metadata `{contentType, familyId}`），返回 `/api/img/...`。`aiSetDishImage`、`aiFillDishImages`（默认最多 3 道无图菜）、`autoDishImage` 负责写回 `dishes.image`。搜图失败（网络/无结果）静默降级为空图。本地验证：workerd 直连 openverse/wikimedia 超时（本机需代理），用本地 mock 图源验证下载→KV→`/api/img`→家庭可见/别家 404/未登录 401 全链路通过；线上 Cloudflare 直连外网可达。
+  - 前端：`api.ts` 新增 `SessionUser.siteAi`、`AiActionEvent`，`aiRecipe` 改写为 `aiAgent(messages, onDelta, onAction)` 解析 `eatEvent`（action/final/error）并兼容旧 choices 累积；`App.tsx` 把 `AiRecipeSheet` 换成全局 `AiAgentSheet`（标题「AI 助手」，展示动作结果 ✓/✗ 条、去掉菜谱卡片与「发布到我家菜谱」按钮，每次动作成功触发 `onMutated`/`onKeyChanged` 刷新数据），`Main` 顶栏加醒目「AI」按钮并在全局渲染 Sheet，菜谱页「AI 写菜谱」按钮改为「AI 助手」并调 `onOpenAi`，移除 `publishAi`；「我的」页 AI 区按 `me.siteAi` 显示站长家共享说明或自己的 DeepSeek Key 输入。
+  - 验证：`npm run check` 10 项全过（含公告口吻 25 条）；临时本地库（携带 `DEEPSEEK_API_KEY=test` + `AI_BASE_URL` 指向本地 mock SSE 服务）全量冒烟全部通过（新增/更新 6 条 AI 权限断言：站长家成员 200 共享、别家账号 403 `need_ai_key`、`/api/me` `siteAi` 正确）；mock 端到端验证 addDish/placeOrder/updateMe/多动作/纯聊天/第二轮总结、自动配图链路与图片家庭可见性；更新 `tools/smoke.mjs` 适配新权限语义。updates.ts 追加 v33 公告。
 
 ## 建议的下一轮顺序
 

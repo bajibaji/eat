@@ -74,6 +74,7 @@ export type SessionUser = {
   name: string;
   isOwner: boolean;
   isSiteOwner: boolean;
+  siteAi: boolean;
   tasteNote?: string;
   hasAiKey: boolean;
   aiKeyHint: string;
@@ -278,15 +279,6 @@ export async function uploadImage(file: File): Promise<string> {
 }
 
 
-export type AiRecipe = {
-  name: string;
-  category: Category;
-  ingredients: string;
-  steps: string;
-  minutes: number;
-  spice: number;
-};
-
 export type AiContentPart =
   | { type: "text"; text: string }
   | { type: "image_url"; image_url: { url: string; detail?: "low" | "high" | "auto" } };
@@ -296,6 +288,8 @@ export type AiMessage =
   | { role: "assistant"; content: string };
 
 export type AiDelta = { reasoning?: string; content?: string };
+
+export type AiActionEvent = { action: string; ok: boolean; message: string };
 
 export async function imageForAi(file: File): Promise<string> {
   const bitmap = await createImageBitmap(file);
@@ -313,7 +307,7 @@ export async function imageForAi(file: File): Promise<string> {
   return canvas.toDataURL("image/webp", 0.78);
 }
 
-function extractAiJson(text: string): { reply?: unknown; dish?: unknown } | null {
+function extractAiJson(text: string): { reply?: unknown; actions?: unknown } | null {
   const cleaned = text
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
@@ -331,13 +325,14 @@ function extractAiJson(text: string): { reply?: unknown; dish?: unknown } | null
     const b = cleaned.lastIndexOf("}");
     if (a >= 0 && b > a) j = tryParse(cleaned.slice(a, b + 1));
   }
-  return j && typeof j === "object" ? (j as { reply?: unknown; dish?: unknown }) : null;
+  return j && typeof j === "object" ? (j as { reply?: unknown; actions?: unknown }) : null;
 }
 
-export async function aiRecipe(
+export async function aiAgent(
   messages: AiMessage[],
   onDelta?: (d: AiDelta) => void,
-): Promise<{ reply: string; dish: AiRecipe; raw: string; reasoning: string }> {
+  onAction?: (e: AiActionEvent) => void,
+): Promise<{ reply: string; raw: string; reasoning: string }> {
   const res = await fetch("/api/ai-recipe", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -347,7 +342,7 @@ export async function aiRecipe(
   if (!res.ok) {
     const data: unknown = await res.json().catch(() => null);
     const rec = data && typeof data === "object" ? (data as { error?: unknown; code?: unknown }) : null;
-    const msg = typeof rec?.error === "string" ? rec.error : `生成失败（${res.status}）`;
+    const msg = typeof rec?.error === "string" ? rec.error : `AI 处理失败（${res.status}）`;
     throw new ApiError(msg, typeof rec?.code === "string" ? rec.code : "");
   }
   const reader = res.body?.getReader();
@@ -357,6 +352,9 @@ export async function aiRecipe(
   let content = "";
   let reasoning = "";
   let finish = "";
+  let reply = "";
+  let hadFinal = false;
+  let streamError = "";
   for (;;) {
     const { value, done } = await reader.read();
     if (done) break;
@@ -372,6 +370,20 @@ export async function aiRecipe(
       try {
         j = JSON.parse(payload);
       } catch {
+        continue;
+      }
+      const ev = (j as { eatEvent?: unknown }).eatEvent as
+        | { kind?: unknown; action?: unknown; ok?: unknown; message?: unknown; reply?: unknown }
+        | undefined;
+      if (ev && typeof ev === "object") {
+        if (ev.kind === "action") {
+          onAction?.({ action: String(ev.action ?? ""), ok: Boolean(ev.ok), message: String(ev.message ?? "") });
+        } else if (ev.kind === "final") {
+          hadFinal = true;
+          reply = typeof ev.reply === "string" ? ev.reply : "";
+        } else if (ev.kind === "error") {
+          streamError = typeof ev.message === "string" && ev.message ? ev.message : "AI 处理到一半出错了，再试一次。";
+        }
         continue;
       }
       const choice = (
@@ -392,28 +404,18 @@ export async function aiRecipe(
       if (choice?.finish_reason) finish = choice.finish_reason;
     }
   }
-  if (!content.trim()) {
-    throw new Error(
-      finish === "length" ? "AI 想得太久被截断了，说得简短一点再试一次。" : "AI 这次没生成好，再试一次。",
-    );
+  if (streamError) throw new Error(streamError);
+  if (!hadFinal) {
+    if (!content.trim()) {
+      throw new Error(
+        finish === "length" ? "AI 想得太久被截断了，说得简短一点再试一次。" : "AI 这次没生成好，再试一次。",
+      );
+    }
+    const parsed = extractAiJson(content);
+    reply = typeof parsed?.reply === "string" ? parsed.reply : content.trim().slice(0, 2000);
   }
-  const parsed = extractAiJson(content);
-  const d = parsed?.dish as Partial<AiRecipe> | undefined;
-  if (!parsed || !d || typeof d.name !== "string" || !d.name.trim()) {
-    throw new Error("AI 这次没生成好，再试一次。");
-  }
-  const cat = String(d.category);
-  const dish: AiRecipe = {
-    name: d.name.trim().slice(0, 30),
-    category: (["荤菜", "素菜", "汤", "主食", "凉菜"].includes(cat) ? cat : "荤菜") as Category,
-    ingredients: typeof d.ingredients === "string" ? d.ingredients.slice(0, 500) : "",
-    steps: typeof d.steps === "string" ? d.steps.replace(/\r/g, "").slice(0, 1500) : "",
-    minutes: Math.min(600, Math.max(1, Math.round(Number(d.minutes)) || 20)),
-    spice: Math.min(3, Math.max(0, Math.round(Number(d.spice)) || 0)),
-  };
   return {
-    reply: typeof parsed.reply === "string" ? parsed.reply.slice(0, 300) : "",
-    dish,
+    reply: reply.trim() || "好的。",
     raw: content,
     reasoning,
   };

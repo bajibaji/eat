@@ -14,11 +14,11 @@ import {
   ApiError,
   api,
   auth,
-  aiRecipe,
+  aiAgent,
   imageForAi,
   uploadImage,
+  type AiActionEvent,
   type AiMessage,
-  type AiRecipe,
   type Dish,
   type FamilyInfo,
   type Member,
@@ -471,6 +471,7 @@ function Main({ session }: { session: Session }) {
 
 
   const [meOpen, setMeOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const unseenUpdates = useMemo(() => {
     const seen = localStorage.getItem("announcement-seen");
@@ -659,6 +660,13 @@ function Main({ session }: { session: Session }) {
           </motion.button>
           <div className="flex shrink-0 items-center gap-2">
             <Btn
+              onClick={() => setAiOpen(true)}
+              ariaLabel="打开 AI 助手"
+              className="min-h-11 px-3 py-2 text-sm"
+            >
+              AI
+            </Btn>
+            <Btn
               variant="soft"
               onClick={() => setFeedbackOpen(true)}
               ariaLabel="许愿"
@@ -749,7 +757,7 @@ function Main({ session }: { session: Session }) {
                   members={members}
                   me={meUser}
                   setNotice={setNotice}
-                  onKeyChanged={refreshAll}
+                  onOpenAi={() => setAiOpen(true)}
                 />
               )}
               {tab === "记录" && (
@@ -984,6 +992,14 @@ function Main({ session }: { session: Session }) {
           queryClient.removeQueries({ queryKey: ["state"] });
           void queryClient.invalidateQueries({ queryKey: ["me"] });
         }}
+      />
+
+      <AiAgentSheet
+        open={aiOpen}
+        onClose={() => setAiOpen(false)}
+        me={meUser}
+        onKeyChanged={refreshAll}
+        onMutated={refreshAll}
       />
 
       <FeedbackSheet open={feedbackOpen} onClose={() => setFeedbackOpen(false)} page={tab} />
@@ -1615,7 +1631,7 @@ function MeSheet({
     try {
       const r = await api.setAiKey({ key });
       setKeyDraft("");
-      setNotice(`Key 存好了${r.aiKeyHint ? `（${r.aiKeyHint}）` : ""}，AI 写菜谱会用你自己的额度。`);
+      setNotice(`Key 存好了${r.aiKeyHint ? `（${r.aiKeyHint}）` : ""}，AI 助手会用你自己的额度。`);
       onChanged();
     } catch (e) {
       setNotice(e instanceof Error ? e.message : "没存上，再试一次。");
@@ -1816,16 +1832,16 @@ function MeSheet({
         )}
 
         <section>
-          <h3 className="text-lg font-extrabold tracking-tight">AI 写菜谱</h3>
-          {me.isSiteOwner ? (
+          <h3 className="text-lg font-extrabold tracking-tight">AI 助手</h3>
+          {me.siteAi ? (
             <p className="mt-2 rounded-2xl bg-soft px-4 py-3 text-sm font-medium leading-relaxed text-ink">
-              你是站长：AI 菜谱用 Cloudflare 里部署的 DeepSeek 密钥，token 费用记在站长自己的账上。
-              家里其他成员要用 AI，得填他们自己的 Key，不会花你的额度。
+              你在站长家：AI 助手直接能用站长配好的 DeepSeek 额度，不用自己填，家里的成员都跟着沾光。
+              加菜、改菜、配图、点菜都能直接跟 AI 说。
             </p>
           ) : (
             <>
               <p className="mt-2 text-sm font-medium leading-relaxed text-dim">
-                站长的 DeepSeek 额度只给站长本人用。想用 AI 写菜谱，填你自己的 DeepSeek API Key（花你自己的额度）；
+                站长的 DeepSeek 额度只给站长家的成员用。想用 AI 助手，填你自己的 DeepSeek API Key（花你自己的额度）；
                 不填就不用 AI，其他功能照常用。
               </p>
               {me.hasAiKey && (
@@ -4437,11 +4453,16 @@ type ChatMsg =
       reasoning: string;
       raw: string;
       reply: string;
-      dish?: AiRecipe;
+      actions?: AiActionEvent[];
       streaming: boolean;
     };
 
-const AI_HINTS = ["来一道下饭菜", "半小时能搞定的汤", "清淡点，少油少盐"];
+const AI_HINTS = [
+  "今晚想吃酸菜鱼和番茄炒蛋",
+  "帮我加一道拿手菜：可乐鸡翅",
+  "给没配图的菜补张图",
+  "现在有什么事等着我做？",
+];
 
 function ReasoningBlock({ text, streaming }: { text: string; streaming: boolean }) {
   const [open, setOpen] = useState(streaming);
@@ -4474,33 +4495,28 @@ function ReasoningBlock({ text, streaming }: { text: string; streaming: boolean 
   );
 }
 
-function AiRecipeSheet({
+function AiAgentSheet({
   open,
   onClose,
-  myName,
   me,
-  onPublish,
   onKeyChanged,
-  published,
+  onMutated,
 }: {
   open: boolean;
   onClose: () => void;
-  myName: string;
   me: SessionUser;
-  onPublish: (dish: AiRecipe) => Promise<void>;
   onKeyChanged: () => void;
-  published: string;
+  onMutated: () => void;
 }) {
   const [msgs, setMsgs] = useState<ChatMsg[]>([]);
   const [input, setInput] = useState("");
   const [photo, setPhoto] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [publishingName, setPublishingName] = useState("");
   const [hasKey, setHasKey] = useState(me.hasAiKey);
   const [keyDraft, setKeyDraft] = useState("");
   const [savingKey, setSavingKey] = useState(false);
-  const canChat = me.isSiteOwner || hasKey;
+  const canChat = me.siteAi || hasKey;
   const endRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const nextId = useRef(1);
@@ -4562,12 +4578,13 @@ function AiRecipeSheet({
     const assistantId = nextId.current++;
     setMsgs([
       ...history,
-      { id: assistantId, role: "assistant", reasoning: "", raw: "", reply: "", streaming: true },
+      { id: assistantId, role: "assistant", reasoning: "", raw: "", reply: "", actions: [], streaming: true },
     ]);
     setInput("");
     setPhoto("");
     setBusy(true);
     setError("");
+    let didMutate = false;
     try {
       const apiMessages: AiMessage[] = history.map((m) => {
         if (m.role === "user") {
@@ -4582,41 +4599,37 @@ function AiRecipeSheet({
           }
           return { role: "user" as const, content: m.text };
         }
-        return { role: "assistant" as const, content: m.raw };
+        return { role: "assistant" as const, content: m.reply || "（已办好）" };
       });
-      const res = await aiRecipe(apiMessages, (d) => {
-        patchAssistant(assistantId, (m) => ({
-          ...m,
-          reasoning: d.reasoning ? m.reasoning + d.reasoning : m.reasoning,
-          raw: d.content ? m.raw + d.content : m.raw,
-        }));
-      });
+      const res = await aiAgent(
+        apiMessages,
+        (d) => {
+          patchAssistant(assistantId, (m) => ({
+            ...m,
+            reasoning: d.reasoning ? m.reasoning + d.reasoning : m.reasoning,
+            raw: d.content ? m.raw + d.content : m.raw,
+          }));
+        },
+        (ev) => {
+          if (ev.ok) didMutate = true;
+          patchAssistant(assistantId, (m) => ({ ...m, actions: [...(m.actions ?? []), ev] }));
+        },
+      );
       patchAssistant(assistantId, (m) => ({
         ...m,
         streaming: false,
         reasoning: res.reasoning || m.reasoning,
         raw: res.raw || m.raw,
-        reply: res.reply || "菜谱写好了。",
-        dish: res.dish,
+        reply: res.reply || "办好了。",
       }));
+      if (didMutate) onMutated();
     } catch (e) {
       setMsgs((prev) => prev.filter((m) => m.id !== assistantId));
       if (e instanceof ApiError && e.code === "need_ai_key") setHasKey(false);
       setError(e instanceof Error ? e.message : "AI 没回应，再试一次。");
+      if (didMutate) onMutated();
     } finally {
       setBusy(false);
-    }
-  };
-
-  const publish = async (dish: AiRecipe) => {
-    setPublishingName(dish.name);
-    setError("");
-    try {
-      await onPublish(dish);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "没发布上，再试一次。");
-    } finally {
-      setPublishingName("");
     }
   };
 
@@ -4624,7 +4637,7 @@ function AiRecipeSheet({
     <Sheet
       open={open}
       onClose={onClose}
-      title="AI 菜谱"
+      title="AI 助手"
       panelClassName="h-[84dvh]"
       footer={
         canChat ? (
@@ -4667,7 +4680,7 @@ function AiRecipeSheet({
               ＋图
             </Btn>
             <textarea
-              aria-label="跟 AI 说想吃什么"
+              aria-label="跟 AI 说想做什么"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
@@ -4678,7 +4691,7 @@ function AiRecipeSheet({
               }}
               rows={1}
               maxLength={300}
-              placeholder="想吃啥？比如：番茄牛腩"
+              placeholder="跟 AI 说点啥…"
               className={`${inputCls} max-h-28 min-h-12 flex-1 resize-none overflow-y-auto leading-snug`}
             />
             <Btn
@@ -4698,8 +4711,8 @@ function AiRecipeSheet({
         {!canChat && (
           <>
             <p className="text-base font-medium leading-relaxed text-dim">
-              AI 菜谱用的是站长部署的 DeepSeek 额度，只给站长本人用。想用 AI，填你自己的 DeepSeek API Key
-              （花你自己的额度）；不填就不用 AI，其他功能照常用。
+              AI 助手用的是站长家部署的 DeepSeek 额度，只给站长家的成员用。你的账号想用 AI，填你自己的
+              DeepSeek API Key（花你自己的额度）；不填就不用 AI，其他功能照常用。
             </p>
             <div>
               <label htmlFor="ai-own-key" className="mb-1.5 block text-base font-bold">
@@ -4738,8 +4751,8 @@ function AiRecipeSheet({
         {canChat && msgs.length === 0 && (
           <div className="space-y-3">
             <p className="text-base font-medium leading-relaxed text-dim">
-              像聊天一样说要吃什么，也可以发一张冰箱、食材或想复刻的菜的照片。AI 会先想一遍再写菜谱，
-              点「发布到我家菜谱」就进{myName}的菜谱，能直接点单；不满意就接着说「牛肉换成猪肉」「再辣一点」。
+              家里的事都能直接跟 AI 说：加菜改菜、配图片、点菜下单、想吃清单、接单做饭、买菜打勾、打分记录……
+              你只管开口，AI 直接办好，不用自己点来点去。也可以发一张冰箱、食材或想复刻的菜的照片，让它照着写菜谱。
             </p>
             <div className="flex flex-wrap gap-2">
               {AI_HINTS.map((h) => (
@@ -4774,52 +4787,35 @@ function AiRecipeSheet({
           ) : (
             <div key={m.id} className="space-y-2">
               <ReasoningBlock text={m.reasoning} streaming={m.streaming} />
+              {(m.actions?.length ?? 0) > 0 && (
+                <ul className="space-y-1.5">
+                  {(m.actions ?? []).map((a, i) => (
+                    <li
+                      key={i}
+                      className={`flex items-start gap-2 rounded-2xl px-3.5 py-2 text-sm font-bold ${
+                        a.ok
+                          ? "bg-[var(--cat-veg-bg)] text-[var(--cat-veg-fg)]"
+                          : "bg-[var(--cat-meat-bg)] text-[var(--cat-meat-fg)]"
+                      }`}
+                    >
+                      <span aria-hidden>{a.ok ? "✓" : "✗"}</span>
+                      <span>{a.message}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
               {m.streaming ? (
                 <p className="flex items-center gap-2 text-base font-medium text-dim">
                   <span
                     className="size-4 animate-spin rounded-full border-2 border-soft border-t-tomato"
                     aria-hidden
                   />
-                  {m.raw ? "想好了，正在写菜谱…" : m.reasoning ? "正在琢磨怎么做…" : "AI 在想…"}
+                  {m.raw ? "想好了，正在办…" : m.reasoning ? "正在琢磨怎么安排…" : "AI 在想…"}
                 </p>
               ) : (
                 <p className="max-w-[92%] rounded-[20px] rounded-bl-md bg-soft px-4 py-3 text-base font-medium leading-relaxed">
                   {m.reply}
                 </p>
-              )}
-              {m.dish && (
-                <div className="rounded-[20px] bg-card p-4 ring-1 ring-line">
-                  <div className="flex items-start justify-between gap-2">
-                    <p className="text-xl font-extrabold tracking-tight">{m.dish.name}</p>
-                    <span
-                      className="shrink-0 rounded-full px-2.5 py-1 text-xs font-bold"
-                      style={{
-                        backgroundColor: CAT_STYLE[m.dish.category].bg,
-                        color: CAT_STYLE[m.dish.category].fg,
-                      }}
-                    >
-                      {m.dish.category}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-sm font-medium text-dim">
-                    约{m.dish.minutes}分钟 · {SPICE[m.dish.spice] ?? "不辣"}
-                  </p>
-                  <div className="mt-2">
-                    <RecipeSteps ingredients={m.dish.ingredients} steps={m.dish.steps} />
-                  </div>
-                  <Btn
-                    variant={published === m.dish.name ? "soft" : "leaf"}
-                    disabled={publishingName !== ""}
-                    onClick={() => void publish(m.dish!)}
-                    className="mt-3 min-h-12 w-full py-3 text-base font-extrabold"
-                  >
-                    {published === m.dish.name
-                      ? "已发布到菜谱"
-                      : publishingName === m.dish.name
-                        ? "发布中…"
-                        : "发布到我家菜谱"}
-                  </Btn>
-                </div>
               )}
             </div>
           ),
@@ -4840,13 +4836,13 @@ function RecipesTab({
   members,
   me,
   setNotice,
-  onKeyChanged,
+  onOpenAi,
 }: {
   data: State;
   members: Member[];
   me: SessionUser;
   setNotice: (s: string) => void;
-  onKeyChanged: () => void;
+  onOpenAi: () => void;
 }) {
   const queryClient = useQueryClient();
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["state"] });
@@ -4872,8 +4868,6 @@ function RecipesTab({
   const [recipeQuick, setRecipeQuick] = useState<"全部" | "30分钟内" | "超过30分钟">("全部");
   const [recipeComplete, setRecipeComplete] = useState<"全部" | "信息齐了" | "还缺信息">("全部");
   const [query, setQuery] = useState("");
-  const [aiOpen, setAiOpen] = useState(false);
-  const [aiPublished, setAiPublished] = useState("");
   const [quickOpen, setQuickOpen] = useState(false);
   const [recipeFilterOpen, setRecipeFilterOpen] = useState(false);
   const recipeAdvancedCount = [
@@ -5017,12 +5011,6 @@ function RecipesTab({
     onError: (e) => setNotice(e instanceof Error ? e.message : "没存上，再试一次。"),
     onSettled: invalidate,
   });
-  const publishAi = async (dish: AiRecipe) => {
-    await api.addDish({ ...dish, ownerId: myId, owner: myName, image: "" });
-    setAiPublished(dish.name);
-    setNotice(`${dish.name} 已发布到${myName}的菜谱。`);
-    await invalidate();
-  };
 
   const myKeys = new Set(data.dishes.filter((d) => belongsTo(d, me)).map((d) => dishKey(d.name)));
   const notYet = CATALOG.filter((c) => !myKeys.has(dishKey(c.name)));
@@ -5150,11 +5138,11 @@ function RecipesTab({
         <div className="flex shrink-0 items-center gap-2">
           <Btn
             variant="soft"
-            ariaLabel="AI 帮我写菜谱"
-            onClick={() => setAiOpen(true)}
+            ariaLabel="打开 AI 助手"
+            onClick={onOpenAi}
             className="px-4 py-2.5 text-sm"
           >
-            AI 写菜谱
+            AI 助手
           </Btn>
           <Btn
             onClick={() => setQuickOpen(true)}
@@ -5687,16 +5675,6 @@ function RecipesTab({
           setNotice(`${parts.join("，")}。`);
           void invalidate();
         }}
-      />
-
-      <AiRecipeSheet
-        open={aiOpen}
-        onClose={() => setAiOpen(false)}
-        myName={myName}
-        me={me}
-        onPublish={publishAi}
-        onKeyChanged={onKeyChanged}
-        published={aiPublished}
       />
 
       <Sheet

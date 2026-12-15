@@ -184,6 +184,13 @@ async function aiKeyHint(env, enc) {
   return key.length > 8 ? `…${key.slice(-4)}` : "";
 }
 
+async function canUseSiteAi(env, user) {
+  if (user.isSiteOwner) return true;
+  if (user.familyId == null) return false;
+  const owner = await env.DB.prepare("SELECT family_id FROM users WHERE is_site_owner = 1 ORDER BY id ASC LIMIT 1").first();
+  return owner != null && owner.family_id != null && Number(owner.family_id) === Number(user.familyId);
+}
+
 async function sessionPayload(env, user) {
   await ensureSchema0003(env);
   let family = null;
@@ -219,6 +226,7 @@ async function sessionPayload(env, user) {
       name: user.name,
       isOwner: user.isOwner,
       isSiteOwner: user.isSiteOwner,
+      siteAi: await canUseSiteAi(env, user),
       tasteNote,
       hasAiKey: Boolean(user.aiKeyEnc),
       aiKeyHint: user.aiKeyEnc ? await aiKeyHint(env, user.aiKeyEnc) : "",
@@ -1272,20 +1280,54 @@ async function handleImage(request, env, url, user) {
 }
 
 
-const AI_SYSTEM = `你是「家庭点餐」小站里的菜谱助手。用户会用聊天的方式提需求：想吃什么、口味、几个人吃、多少时间、忌口，也可能让你改刚刚那道菜；有时还会发一张图片（冰箱里的食材、想复刻的菜、菜谱截图），你要先看懂图片再给菜谱。
-请只输出一个 JSON 对象，不要 markdown、不要代码块、不要多余文字：
-{
-  "reply": "一两句中文，像家里人说话一样，确认你理解了什么；需要时问一个关键问题",
-  "dish": {
-    "name": "菜名，不超过 20 字",
-    "category": "荤菜、素菜、汤、主食、凉菜 五选一",
-    "ingredients": "食材和用量，用中文顿号「、」隔开",
-    "steps": "做法，一行一步，用换行分隔，3 到 6 步，具体到火候和时间",
-    "minutes": 预计总分钟数（整数）,
-    "spice": 辣度 0 到 3 的整数（0 不辣、1 微辣、2 中辣、3 很辣）
-  }
+function cnTodayParts() {
+  const t = new Date(Date.now() + 8 * 3600 * 1000);
+  const y = t.getUTCFullYear();
+  const mo = String(t.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(t.getUTCDate()).padStart(2, "0");
+  const wd = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"][t.getUTCDay()];
+  return { date: `${y}-${mo}-${d}`, wd, hour: t.getUTCHours(), minute: t.getUTCMinutes() };
 }
-dish 必须完整、能直接照着做。用户如果只是在问问题，就给一个最贴近他需求的建议菜。用户如果让你改上一版菜谱，保留没提到的部分，只改他说的。`;
+
+function aiAgentSystem(ctx) {
+  return `你是「家庭点餐」小站的全能 AI 助手。用户可以跟你聊天，也可以让你直接操作这个家庭点餐小站里的事：加菜谱、改菜谱、删菜、给菜找图、点菜下单、加想吃清单、认领想吃菜、回应待做、买菜勾选、收藏、打分等等，网站上能做的事都可以让你来做。
+你每次回复只输出一个 JSON 对象，不要 markdown、不要代码块、不要多余文字：
+{
+  "reply": "给用户看的一两句中文，像家里人说话一样；回答问题时把该说的话说清楚",
+  "actions": [ { "action": "动作名", "args": { ... } } ]
+}
+不需要操作时 actions 写 []。actions 会由系统立刻执行，执行结果会再交给你，你只需要在 reply 里告诉用户结果。
+【当前家庭数据】
+${ctx}
+【可用动作】
+- addDish 加一道拿手菜。args: {"name":"菜名","category":"荤菜|素菜|汤|主食|凉菜","ingredients":"食材和用量，用「、」隔开","steps":"做法，一行一步，用换行分隔，3-6步，具体到火候和时间","minutes":整数分钟,"spice":0不辣 1微辣 2中辣 3很辣,"owner":"可选，做菜的人名或「未署名」，不写默认就是当前用户","imageQuery":"可选，给这道菜搜配图用的简短关键词"}
+- addDishes 一次加多道。args: {"dishes":[同 addDish 的菜对象],"owner":"可选"}
+- updateDish 改一道已有的菜（改做法、改辣度、改用时、改名、换主人都算）。args 必须带上这道菜改完后的完整字段：{"id":菜品编号,"name":菜名,"category":分类,"ingredients":食材,"steps":做法,"minutes":分钟,"spice":辣度,"owner":"可选"}。没提到的字段从上面数据里照抄。
+- deleteDish 删一道菜。args: {"id":菜品编号}
+- setDishImage 给某道菜搜一张图贴上。args: {"id":菜品编号,"query":"可选，搜索关键词"}
+- fillDishImages 给没图的菜自动配图。args: {"limit":最多几道，默认3}
+- toggleFavorite 收藏或取消收藏。args: {"id":菜品编号,"favorite":true或false}
+- placeOrder 下单点菜。args: {"mealDate":"YYYY-MM-DD","meal":"早餐|午餐|晚餐","items":[{"dishId":菜品编号,"qty":份数,"note":"可选"}],"note":"可选整单备注"}。只能点上面「家庭拿手菜」里列出的菜；用户想吃但菜谱里没有的，改用 addWish 或说明。
+- addWish 加进想吃清单。args: {"name":"菜名","category":"可选","note":"可选备注"}
+- claimWish 会做这道想吃菜（收进自己的拿手菜）。args: {"id":想吃清单编号}
+- deleteWish 删掉一条想吃。args: {"id":想吃编号}
+- claimItem 待做页某道菜「我来做」。args: {"itemId":点单明细编号}
+- declineItem 待做页某道菜「这顿做不了」。args: {"itemId":点单明细编号}
+- toggleItemDone 标记某道菜做好没有。args: {"itemId":点单明细编号,"done":true或false}
+- setOrderStatus 改整单状态。args: {"id":订单编号,"status":"待做|做着呢|开饭了|已取消"}
+- rateOrder 给一单打分。args: {"id":订单编号,"rating":0到5}
+- deleteOrder 删掉一单。args: {"id":订单编号}
+- toggleIngredient 买菜清单勾选。args: {"orderId":订单编号,"ingredient":"食材名","checked":true或false}
+- updateMe 改自己的忌口或口味备注。args: {"tasteNote":"..."}
+【规矩】
+1. 做菜谱要完整：用户让你写或教做法时，给全食材用量和 3-6 步做法；用户只报菜名没提做法时可以只存菜名和分类，不要瞎编做法。
+2. 只能引用上面数据里真实存在的编号（菜品、订单、明细、想吃清单的编号照抄）；找不到对应项或名字有歧义时，在 reply 里问清楚，不要编造编号。
+3. 点菜：用户说「今晚吃 XX」时，家里拿手菜有这道就用 placeOrder（mealDate 用今天，meal 没说就按当前时间：10 点前早餐、15 点前午餐、否则晚餐）；同名有多道时挑主人跟用户指的人相符的那道或问一句；家里没人会做就说明并建议 addWish。
+4. 「我还会做 XX / 我拿手菜还有 XX」：菜谱里没有就用 addDish；已有同名同主人就不要重复加，reply 说已经有。
+5. 「想吃 XX」：家里没人会做就用 addWish；已经有人会做就提示可以直接 placeOrder，不要重复 addWish。
+6. 一次最多 8 个动作。不要输出 markdown，不要输出 JSON 以外的任何字符。
+7. 用户发图片或只是提问：照着回答；需要时也可以顺便给 addDish 或 updateDish 动作。`;
+}
 
 function aiReminder() {
   const t = new Date(Date.now() + 8 * 3600 * 1000);
@@ -1319,11 +1361,11 @@ function normalizeAiUserContent(content) {
   return parts;
 }
 
-function buildAiMessages(history, withReminder) {
+function buildAiMessages(system, history, withReminder) {
   const prepared = [];
   for (const m of history) {
     if (m?.role === "assistant") {
-      const c = typeof m.content === "string" ? m.content.trim().slice(0, 8000) : "";
+      const c = typeof m.content === "string" ? m.content.trim().slice(0, 12000) : "";
       if (c) prepared.push({ kind: "assistant", content: c });
     } else if (m?.role === "user") {
       const content = normalizeAiUserContent(m.content);
@@ -1344,7 +1386,7 @@ function buildAiMessages(history, withReminder) {
       .join("\n");
     it.content = t ? `${t}\n（上面还发过一张图，这里省略了）` : "（发过一张图）";
   }
-  const out = [{ role: "system", content: AI_SYSTEM }];
+  const out = [{ role: "system", content: system }];
   const reminder = withReminder ? aiReminder() : "";
   for (const it of prepared) {
     if (it.kind === "user") {
@@ -1374,35 +1416,369 @@ function aiErrorMessage(status, raw) {
   return `AI 生成失败：${msg}`;
 }
 
-async function handleAi(request, env, user) {
-  if (request.method !== "POST") return json({ error: "这个接口只收 POST。" }, 405);
-
-  let key = "";
-  if (user.isSiteOwner) {
-    key = env.DEEPSEEK_API_KEY || env.DEEPSEEK_APIKEY || "";
+async function resolveAiKey(request, env, user) {
+  if (await canUseSiteAi(env, user)) {
+    const key = env.DEEPSEEK_API_KEY || env.DEEPSEEK_APIKEY || "";
     if (!key) {
-      return json(
-        {
-          error: isLocalRequest(request)
-            ? "本地开发服务读不到 Cloudflare 上的 AI 密钥：在项目根目录建一个 .dev.vars 文件，写一行 DEEPSEEK_APIKEY=你的Key（这个文件不进 Git），重启 wrangler dev 就好；线上站点不受影响。"
-            : "AI 还没配好：请在 Cloudflare 的 eat Worker 设置里加一个密钥 DEEPSEEK_API_KEY（或 DEEPSEEK_APIKEY，值是 DeepSeek 的 API Key），配好就能直接聊着写菜谱。",
-        },
-        503,
-      );
+      return {
+        error: json(
+          {
+            error: isLocalRequest(request)
+              ? "本地开发服务读不到 Cloudflare 上的 AI 密钥：在项目根目录建一个 .dev.vars 文件，写一行 DEEPSEEK_APIKEY=你的Key（这个文件不进 Git），重启 wrangler dev 就好；线上站点不受影响。"
+              : "AI 助手还没配好：请在 Cloudflare 的 eat Worker 设置里加一个密钥 DEEPSEEK_API_KEY（或 DEEPSEEK_APIKEY，值是 DeepSeek 的 API Key），配好就能直接跟 AI 对话办事。",
+          },
+          503,
+        ),
+      };
     }
-  } else {
-    key = user.aiKeyEnc ? await decryptAiKey(env, user.aiKeyEnc) : "";
-    if (!key) {
-      return json(
+    return { key };
+  }
+  const key = user.aiKeyEnc ? await decryptAiKey(env, user.aiKeyEnc) : "";
+  if (!key) {
+    return {
+      error: json(
         {
           error:
-            "AI 菜谱用的是站长部署的 DeepSeek 额度，只给站长本人用。想用 AI 写菜谱，请填你自己的 DeepSeek API Key（用你自己的额度）；不填就不用 AI，其他功能照常用。",
+            "AI 助手用的是站长家部署的 DeepSeek 额度，只给站长家的成员用。想用 AI，请填你自己的 DeepSeek API Key（用你自己的额度）；不填就不用 AI，其他功能照常用。",
           code: "need_ai_key",
         },
         403,
+      ),
+    };
+  }
+  return { key };
+}
+
+function parseAiJson(textValue) {
+  if (typeof textValue !== "string") return null;
+  const cleaned = textValue.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const tryParse = (s) => {
+    try {
+      const v = JSON.parse(s);
+      return v && typeof v === "object" && !Array.isArray(v) ? v : null;
+    } catch {
+      return null;
+    }
+  };
+  let j = tryParse(cleaned);
+  if (!j) {
+    const a = cleaned.indexOf("{");
+    const b = cleaned.lastIndexOf("}");
+    if (a >= 0 && b > a) j = tryParse(cleaned.slice(a, b + 1));
+  }
+  return j;
+}
+
+function fetchWithTimeout(url, options, ms) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  return fetch(url, { ...options, signal: ctrl.signal }).finally(() => clearTimeout(timer));
+}
+
+async function searchImageCandidate(query) {
+  const q = String(query || "").trim().slice(0, 60);
+  if (!q) return "";
+  const headers = { accept: "application/json", "user-agent": "eat-family-app/1.0 (dish image search)" };
+  const fromOpenverse = async () => {
+    const res = await fetchWithTimeout(
+      `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=5`,
+      { headers },
+      8000,
+    );
+    if (!res.ok) return "";
+    const data = await res.json().catch(() => null);
+    for (const item of Array.isArray(data?.results) ? data.results.slice(0, 5) : []) {
+      const url = typeof item?.thumbnail === "string" && item.thumbnail ? item.thumbnail : item?.url;
+      if (typeof url === "string" && /^https:\/\//.test(url)) return url;
+    }
+    return "";
+  };
+  const fromWikimedia = async () => {
+    const params = new URLSearchParams({
+      action: "query",
+      generator: "search",
+      gsrsearch: `${q} filetype:bitmap`,
+      gsrnamespace: "6",
+      gsrlimit: "5",
+      prop: "imageinfo",
+      iiprop: "url|mime",
+      iiurlwidth: "800",
+      format: "json",
+      origin: "*",
+    });
+    const res = await fetchWithTimeout(
+      `https://commons.wikimedia.org/w/api.php?${params.toString()}`,
+      { headers },
+      8000,
+    );
+    if (!res.ok) return "";
+    const data = await res.json().catch(() => null);
+    for (const page of Object.values(data?.query?.pages ?? {})) {
+      const info = Array.isArray(page?.imageinfo) ? page.imageinfo[0] : null;
+      if (info && typeof info.thumburl === "string" && /^image\//.test(String(info.mime || ""))) return info.thumburl;
+    }
+    return "";
+  };
+  const pick = (p) =>
+    p
+      .catch(() => "")
+      .then((url) => {
+        if (!url) throw new Error("empty");
+        return url;
+      });
+  try {
+    return await Promise.any([pick(fromOpenverse()), pick(fromWikimedia())]);
+  } catch {
+    return "";
+  }
+}
+async function storeImageFromUrl(env, url, familyId) {
+  if (!env.IMAGES || !url) return "";
+  try {
+    const res = await fetchWithTimeout(
+      url,
+      { headers: { accept: "image/*", "user-agent": "eat-family-app/1.0 (dish image search)" } },
+      12000,
+    );
+    if (!res.ok) return "";
+    const type = String(res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    if (!type.startsWith("image/")) return "";
+    const buf = await res.arrayBuffer();
+    if (!buf || buf.byteLength < 2000 || buf.byteLength > 6 * 1024 * 1024) return "";
+    const key = `dish/img-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
+    await env.IMAGES.put(key, buf, { metadata: { contentType: type, familyId: familyId ?? 0 } });
+    return `/api/img/${key}`;
+  } catch {
+    return "";
+  }
+}
+async function findDishImage(env, query, familyId) {
+  const candidate = await searchImageCandidate(query);
+  if (!candidate) return "";
+  return storeImageFromUrl(env, candidate, familyId);
+}
+
+async function setDishImageRecord(env, dishId, familyId, image) {
+  await env.DB.prepare("UPDATE dishes SET image = ? WHERE id = ? AND family_id = ?").bind(image, dishId, familyId).run();
+}
+
+async function autoDishImage(env, dishId, familyId, query) {
+  const dish = await env.DB.prepare("SELECT id, name, image FROM dishes WHERE id = ? AND family_id = ?")
+    .bind(dishId, familyId)
+    .first();
+  if (!dish || (dish.image || "").trim() !== "") return "";
+  const image = await findDishImage(env, query || dish.name, familyId);
+  if (!image) return "";
+  await setDishImageRecord(env, dish.id, familyId, image);
+  return image;
+}
+
+async function aiSetDishImage(env, args, user) {
+  const id = intIn(args?.id ?? args?.dishId, 1, Number.MAX_SAFE_INTEGER, 0);
+  if (!id) throw new HttpError(400, "没说要给哪道菜配图。");
+  const dish = await env.DB.prepare("SELECT id, name, image FROM dishes WHERE id = ? AND family_id = ?")
+    .bind(id, user.familyId)
+    .first();
+  if (!dish) throw new HttpError(404, "找不到这道菜。");
+  const query = text(args?.query, 60) || dish.name;
+  const image = await findDishImage(env, query, user.familyId);
+  if (!image) throw new HttpError(404, `没搜到「${query}」合适的图。`);
+  await setDishImageRecord(env, dish.id, user.familyId, image);
+  return { ok: true, id: dish.id, name: dish.name, image };
+}
+
+async function aiFillDishImages(env, args, user) {
+  const limit = intIn(args?.limit, 1, 5, 3);
+  const rows = await env.DB.prepare(
+    "SELECT id, name FROM dishes WHERE family_id = ? AND image = '' ORDER BY id ASC LIMIT ?",
+  )
+    .bind(user.familyId, limit)
+    .all();
+  const done = [];
+  const missed = [];
+  for (const d of rows.results ?? []) {
+    const image = await findDishImage(env, d.name, user.familyId);
+    if (image) {
+      await setDishImageRecord(env, d.id, user.familyId, image);
+      done.push(d.name);
+    } else {
+      missed.push(d.name);
+    }
+  }
+  return { ok: true, done, missed };
+}
+
+const AI_ACTIONS = new Set([
+  "addDish",
+  "addDishes",
+  "updateDish",
+  "deleteDish",
+  "toggleFavorite",
+  "placeOrder",
+  "addWish",
+  "claimWish",
+  "deleteWish",
+  "claimItem",
+  "declineItem",
+  "toggleItemDone",
+  "setOrderStatus",
+  "rateOrder",
+  "deleteOrder",
+  "toggleIngredient",
+  "updateMe",
+]);
+
+function actionLabel(name, result, args) {
+  switch (name) {
+    case "addDish":
+      return `已加入拿手菜：${text(args?.name, 30) || "这道菜"}`;
+    case "addDishes": {
+      const added = Array.isArray(result?.added) ? result.added.length : 0;
+      const skipped = Array.isArray(result?.skipped) ? result.skipped.length : 0;
+      return `一次加了 ${added} 道菜${skipped > 0 ? `（${skipped} 道本来就有，跳过了）` : ""}`;
+    }
+    case "updateDish":
+      return `菜谱改好了：${text(args?.name, 30)}`;
+    case "deleteDish":
+      return "这道菜删掉了";
+    case "toggleFavorite":
+      return args?.favorite ? "收藏好了" : "取消收藏了";
+    case "placeOrder": {
+      const n = Array.isArray(args?.items) ? args.items.length : 0;
+      return `下单成功：${text(args?.meal, 4) || "晚餐"} ${n} 道菜，等家人回应`;
+    }
+    case "addWish":
+      return result?.existed ? `想吃清单里已经有「${text(args?.name, 30)}」了` : `加进想吃清单：${text(args?.name, 30)}`;
+    case "claimWish":
+      return `认领了想吃菜：${text(result?.name, 30) || ""}，已经收进你的拿手菜`;
+    case "deleteWish":
+      return "从想吃清单删掉了一条";
+    case "claimItem":
+      return "接单了：这道菜你来做";
+    case "declineItem":
+      return "这顿做不了，已经告诉家人可以接手";
+    case "toggleItemDone":
+      return args?.done ? "标记成做好了" : "改回还没做好";
+    case "setOrderStatus":
+      return `整单状态改成「${text(args?.status, 8)}」`;
+    case "rateOrder":
+      return `打分好了：${intIn(args?.rating, 0, 5, 0)} 分`;
+    case "deleteOrder":
+      return "这一单删掉了";
+    case "toggleIngredient":
+      return `买菜清单更新了：${text(args?.ingredient, 40)} ${args?.checked ? "已买" : "没买"}`;
+    case "updateMe":
+      return "你的口味/忌口备注更新了";
+    default:
+      return name;
+  }
+}
+
+async function runAiAction(env, user, act) {
+  const name = typeof act?.action === "string" ? act.action.trim() : "";
+  let args = act?.args && typeof act.args === "object" && !Array.isArray(act.args) ? act.args : {};
+  const base = { action: name, ok: false, message: "" };
+  try {
+    if (name === "setDishImage") {
+      const r = await aiSetDishImage(env, args, user);
+      return { ...base, ok: true, message: `给「${r.name}」配好图了` };
+    }
+    if (name === "fillDishImages") {
+      const r = await aiFillDishImages(env, args, user);
+      const doneText = r.done.length > 0 ? `配好了 ${r.done.length} 道：${r.done.join("、")}` : "没找到合适的图";
+      const missText = r.done.length > 0 && r.missed.length > 0 ? `；${r.missed.length} 道没搜到` : "";
+      return { ...base, ok: true, message: `${doneText}${missText}` };
+    }
+    if (!AI_ACTIONS.has(name)) return { ...base, message: `没有这个操作：${name || "空"}` };
+    if (name === "updateMe") args = { name: user.name, ...args };
+    const result = (await ACTIONS[name](env, args, user)) ?? {};
+    let message = actionLabel(name, result, args);
+    if (name === "addDish" && result.id) {
+      const img = await autoDishImage(env, result.id, user.familyId, text(args.imageQuery, 60));
+      if (img) message += "，还自动配了张图";
+    }
+    if (name === "addDishes" && Array.isArray(result.added) && result.added.length > 0) {
+      let withImg = 0;
+      for (const nm of result.added.slice(0, 2)) {
+        const row = await env.DB.prepare("SELECT id FROM dishes WHERE family_id = ? AND name = ? ORDER BY id DESC LIMIT 1")
+          .bind(user.familyId, nm)
+          .first();
+        if (row && (await autoDishImage(env, row.id, user.familyId, ""))) withImg += 1;
+      }
+      if (withImg > 0) message += `，顺手配了 ${withImg} 张图`;
+    }
+    return { ...base, ok: true, message, result };
+  } catch (e) {
+    if (e instanceof HttpError) return { ...base, message: e.message };
+    console.error("ai action failed", name, e);
+    return { ...base, message: "这个操作没成功，再试一次。" };
+  }
+}
+
+async function buildAiContext(env, user) {
+  const state = await getState(env, {}, user);
+  const now = cnTodayParts();
+  const lines = [];
+  lines.push(`今天是 ${now.date}（${now.wd}），现在大约 ${String(now.hour).padStart(2, "0")}:${String(now.minute).padStart(2, "0")}（北京时间）。`);
+  lines.push(`当前登录的是「${user.name}」${user.isSiteOwner ? "（站长）" : ""}，家庭「${state.family?.name ?? "我的家"}」。`);
+  const members = (state.members ?? []).map(
+    (m) => `${m.name}${m.isMe ? "（就是当前用户）" : ""}${m.isOwner ? "（家庭主）" : ""}${m.tasteNote ? `[忌口：${m.tasteNote}]` : ""}`,
+  );
+  lines.push(`家庭成员：${members.join("、") || "暂无"}`);
+  const dishes = state.dishes ?? [];
+  lines.push(`家庭拿手菜 ${dishes.length} 道（编号|菜名|分类|谁的拿手菜|用时|辣度|图片|其他）：`);
+  for (const d of dishes.slice(0, 120)) {
+    const sp = ["不辣", "微辣", "中辣", "很辣"][d.spice] ?? "辣度未填";
+    const extra = [
+      d.favorite ? "我收藏了" : "",
+      d.timesOrdered > 0 ? `点过${d.timesOrdered}次` : "",
+      d.steps ? "有做法" : "没写做法",
+    ]
+      .filter(Boolean)
+      .join("，");
+    lines.push(
+      `${d.id}|${d.name}|${d.category}|${d.owner || "未署名"}|${d.minutes > 0 ? `${d.minutes}分钟` : "用时未填"}|${sp}|${d.image ? "有图" : "无图"}|${extra}`,
+    );
+  }
+  if (dishes.length > 120) lines.push("（菜谱太多，只列了前 120 道）");
+  const active = (state.orders ?? []).filter((o) => o.status === "待做" || o.status === "做着呢");
+  if (active.length > 0) {
+    lines.push("进行中的订单（订单编号|日期|餐次|状态|谁点的；下面每行是一道点单明细）：");
+    for (const o of active) {
+      lines.push(`订单#${o.id}|${o.mealDate}|${o.meal}|${o.status}|${o.orderedBy}点的${o.note ? `|整单备注：${o.note}` : ""}`);
+      for (const it of o.items ?? []) {
+        lines.push(
+          `  明细#${it.id}|${it.dishName}×${it.qty}|主人:${it.owner || "未分人"}|${it.cook ? `接单:${it.cook}` : it.declined ? "做不了" : "没人接"}|${it.done ? "已做好" : "没做好"}${it.note ? `|备注:${it.note}` : ""}`,
+        );
+      }
+    }
+  } else {
+    lines.push("现在没有进行中的订单。");
+  }
+  const recent = (state.orders ?? []).filter((o) => o.status !== "待做" && o.status !== "做着呢").slice(0, 5);
+  if (recent.length > 0) {
+    lines.push("最近的订单（编号|日期|餐次|状态|点的菜）：");
+    for (const o of recent) {
+      lines.push(
+        `订单#${o.id}|${o.mealDate}|${o.meal}|${o.status}|${(o.items ?? []).map((i) => `${i.dishName}×${i.qty}`).join("、")}${o.rating ? `|已打${o.rating}分` : ""}`,
       );
     }
   }
+  const wishes = state.wishes ?? [];
+  if (wishes.length > 0) {
+    lines.push("想吃清单（编号|菜名|分类|谁想吃|备注）：");
+    for (const w of wishes.slice(0, 60)) lines.push(`${w.id}|${w.name}|${w.category}|${w.createdBy || "家人"}|${w.note || ""}`);
+  } else {
+    lines.push("想吃清单是空的。");
+  }
+  return lines.join("\n");
+}
+
+async function handleAi(request, env, user) {
+  if (request.method !== "POST") return json({ error: "这个接口只收 POST。" }, 405);
+  const keyRes = await resolveAiKey(request, env, user);
+  if (keyRes.error) return keyRes.error;
+  const key = keyRes.key;
 
   let body;
   try {
@@ -1412,7 +1788,7 @@ async function handleAi(request, env, user) {
   }
   const history = Array.isArray(body?.messages) ? body.messages.slice(-12) : [];
   const hasUser = history.some((m) => m?.role === "user" && normalizeAiUserContent(m.content) !== "");
-  if (!hasUser) return json({ error: "先说说想吃什么。" }, 400);
+  if (!hasUser) return json({ error: "先说说想做什么。" }, 400);
 
   const baseUrl = (env.AI_BASE_URL || "https://www.cctq.ai/v1").replace(/\/$/, "");
   const model = env.AI_MODEL || "deepseek-v4.1-flash";
@@ -1426,14 +1802,16 @@ async function handleAi(request, env, user) {
     referer: `${new URL(baseUrl).origin}/`,
   };
 
+  const system = aiAgentSystem(await buildAiContext(env, user));
   const variants = [];
   if (env.AI_REMINDER === "1") variants.push({ reminder: true, thinking: true });
   variants.push({ reminder: false, thinking: true }, { reminder: false, thinking: false });
   let lastError = "AI 生成失败，再试一次。";
+  let upstream = null;
   for (const v of variants) {
     const payload = {
       model,
-      messages: buildAiMessages(history, v.reminder),
+      messages: buildAiMessages(system, history, v.reminder),
       response_format: { type: "json_object" },
       max_tokens: 8192,
       stream: true,
@@ -1454,21 +1832,122 @@ async function handleAi(request, env, user) {
       return json({ error: "没连上 AI 服务，检查一下网络再试。" }, 502);
     }
     if (res.ok) {
-      return new Response(res.body, {
-        status: 200,
-        headers: {
-          "content-type": "text/event-stream; charset=utf-8",
-          "cache-control": "no-cache, no-transform",
-        },
-      });
+      upstream = res;
+      break;
     }
     const raw = await res.text().catch(() => "");
     lastError = aiErrorMessage(res.status, raw);
     if (res.status !== 400 && res.status !== 422) break;
   }
-  return json({ error: lastError }, 502);
-}
+  if (!upstream) return json({ error: lastError }, 502);
 
+  const encoder = new TextEncoder();
+  const { readable, writable } = new TransformStream();
+  const writer = writable.getWriter();
+  const writeEvent = async (obj) => {
+    await writer.write(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
+  };
+  (async () => {
+    try {
+      const reader = upstream.body.getReader();
+      const decoder = new TextDecoder();
+      let sseBuf = "";
+      let content = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value) await writer.write(value);
+        sseBuf += decoder.decode(value, { stream: true });
+        let nl;
+        while ((nl = sseBuf.indexOf("\n")) >= 0) {
+          const line = sseBuf.slice(0, nl).trim();
+          sseBuf = sseBuf.slice(nl + 1);
+          if (!line.startsWith("data:")) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === "[DONE]") continue;
+          try {
+            const j = JSON.parse(payload);
+            const c = j?.choices?.[0]?.delta?.content;
+            if (typeof c === "string") content += c;
+          } catch {
+          }
+        }
+      }
+      const parsed = parseAiJson(content);
+      const firstReply = typeof parsed?.reply === "string" ? parsed.reply.trim().slice(0, 800) : "";
+      if (!parsed) {
+        await writeEvent({ eatEvent: { kind: "final", reply: content.trim().slice(0, 2000) || "AI 没有返回内容，再试一次。" } });
+        await writer.write(encoder.encode("data: [DONE]\n\n"));
+        return;
+      }
+      const rawActions = Array.isArray(parsed.actions) ? parsed.actions.slice(0, 8) : [];
+      if (rawActions.length === 0) {
+        await writeEvent({ eatEvent: { kind: "final", reply: firstReply || "好的。" } });
+        await writer.write(encoder.encode("data: [DONE]\n\n"));
+        return;
+      }
+      const results = [];
+      for (const act of rawActions) {
+        const r = await runAiAction(env, user, act);
+        results.push(r);
+        await writeEvent({ eatEvent: { kind: "action", action: r.action, ok: r.ok, message: r.message } });
+      }
+      let finalReply = firstReply || "办好了。";
+      try {
+        const round2 = [
+          ...buildAiMessages(system, history, false),
+          { role: "assistant", content: content.slice(0, 12000) },
+          {
+            role: "user",
+            content: `（系统消息，不是用户说的）上面这些操作刚才已经由系统执行，实际结果如下：\n${JSON.stringify(
+              results.map((r) => ({ action: r.action, ok: r.ok, message: r.message })),
+            )}\n请用一两句中文把实际结果告诉用户；只说真的成功了的事，失败的要如实说。只输出 JSON：{"reply":"..."}。`,
+          },
+        ];
+        const res2 = await fetch(`${baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: { ...headers, accept: "application/json" },
+          body: JSON.stringify({
+            model,
+            messages: round2,
+            response_format: { type: "json_object" },
+            max_tokens: 1200,
+            stream: false,
+          }),
+        });
+        if (res2.ok) {
+          const j2 = await res2.json().catch(() => null);
+          const c2 = j2?.choices?.[0]?.message?.content;
+          const p2 = parseAiJson(typeof c2 === "string" ? c2 : "");
+          if (p2 && typeof p2.reply === "string" && p2.reply.trim()) finalReply = p2.reply.trim().slice(0, 800);
+        }
+      } catch {
+      }
+      await writeEvent({ eatEvent: { kind: "final", reply: finalReply } });
+      await writer.write(encoder.encode("data: [DONE]\n\n"));
+    } catch (e) {
+      console.error("ai agent failed", e);
+      try {
+        await writeEvent({ eatEvent: { kind: "error", message: "AI 处理到一半出错了，再试一次。" } });
+        await writer.write(encoder.encode("data: [DONE]\n\n"));
+      } catch {
+      }
+    } finally {
+      try {
+        await writer.close();
+      } catch {
+      }
+    }
+  })();
+
+  return new Response(readable, {
+    status: 200,
+    headers: {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache, no-transform",
+    },
+  });
+}
 
 function toBase64(text) {
   const bytes = new TextEncoder().encode(text);
@@ -1594,7 +2073,6 @@ export default {
     if (p === "/api/register") return handleRegister(request, env);
     if (p === "/api/logout") return handleLogout(request, env);
     if (p === "/api/me") return handleMe(request, env);
-
     const user = await getSessionUser(request, env);
     const isApi = p.startsWith("/api/") || p === "/actions" || p.startsWith("/actions/");
 
